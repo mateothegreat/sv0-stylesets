@@ -62,7 +62,7 @@
     "dev:sync:watch": "find src -name '*.ts' | entr -c npm run dev:sync",
     "check": "tsc --noEmit",
     "lint": "eslint src",
-    "release": "rm -rf dist && cp -r src dist && pnpm publish --access public",
+    "release": "rm -rf dist && cp -r src dist && cp package.json dist && pnpm publish --access public",
     "test": "vitest run --project ts",
     "test:ts": "vitest run --project ts",
     "test:dom": "vitest run --project dom",
