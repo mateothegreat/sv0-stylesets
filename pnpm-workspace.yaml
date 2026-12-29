@@ -1,0 +1,18 @@
+allowBuilds:
+  edgedriver: true
+  esbuild: true
+  geckodriver: true
+minimumReleaseAgeExclude:
+  - '@typescript-eslint/eslint-plugin@8.79.0'
+  - '@typescript-eslint/parser@8.79.0'
+  - '@typescript-eslint/project-service@8.79.0'
+  - '@typescript-eslint/scope-manager@8.79.0'
+  - '@typescript-eslint/tsconfig-utils@8.79.0'
+  - '@typescript-eslint/type-utils@8.79.0'
+  - '@typescript-eslint/types@8.79.0'
+  - '@typescript-eslint/typescript-estree@8.79.0'
+  - '@typescript-eslint/utils@8.79.0'
+  - '@typescript-eslint/visitor-keys@8.79.0'
+  - prettier-plugin-jsdoc@1.11.1
+  - tailwind-variants@4.2.2
+  - typescript-eslint@8.79.0
