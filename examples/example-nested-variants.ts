@@ -1,4 +1,4 @@
-import { createStyleSet } from "./stylesets";
+import { createStyleSet } from "../src/stylesets";
 
 /**
  * Example: Nested Variants

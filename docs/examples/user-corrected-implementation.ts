@@ -139,7 +139,7 @@ export const styleset = createStyleSet({
 // USAGE EXAMPLE
 // ============================================================================
 
-// Set active theme globally
+// ThemeManager's active theme. Does NOT change StyleSet output (see theme prop below).
 themeManager.setActiveTheme("base-dark");
 
 // Get current theme
@@ -170,8 +170,8 @@ console.log(result);
    - No duplication across StyleSets
 
 2. Centralized Control
-   - Change theme globally with themeManager.setActiveTheme()
-   - All StyleSets automatically use the new theme
+   - Pick a theme per call with the `theme` prop, or bind one with styleset.withTheme(id)
+   - themeManager.setActiveTheme() does not change StyleSet class output
 
 3. Less Code
    - No need for `themes: { base, dark }` in every createStyleSet call
@@ -183,7 +183,7 @@ console.log(result);
 
 5. Easier Maintenance
    - Add/remove themes in one place
-   - All components automatically get new themes
+   - Components get a theme by passing `theme` (or using withTheme) per call
 
 COMPARISON:
 

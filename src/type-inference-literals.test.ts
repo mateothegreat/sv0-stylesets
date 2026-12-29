@@ -167,7 +167,7 @@ describe("Type inference with literal keys", () => {
 
     // Test that the props work in practice
     const validProps: ButtonProps = {
-      intent: "primary",
+      intent: "default",
       size: "sm",
       effect: "press",
       focus: true

@@ -43,7 +43,7 @@ export type TokenResolutionContext = {
   /** Current breakpoint */
   breakpoint?: string;
   /** Custom context data */
-  custom?: Record<string, any>;
+  custom?: Record<string, unknown>;
 };
 
 /**

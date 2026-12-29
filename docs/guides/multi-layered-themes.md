@@ -895,13 +895,10 @@ const themeManager = new ThemeManager([
   enterprise,
 ]);
 
-// Switch theme based on current tenant
-function setTenantTheme(tenantId: string) {
-  themeManager.setActiveTheme(tenantId);
-}
-
-// In your app
-setTenantTheme('acme'); // Loads Acme Corp branding
+// Themes are chosen per call. Pass the tenant id as the `theme` prop.
+// (Or create a themed instance once per tenant: `styles.withTheme('acme')`.)
+const tenantId = 'acme';
+const buttonClass = button({ intent: 'primary', theme: tenantId }); // Acme Corp branding
 ```
 
 ### Pattern 2: White-Label Application
@@ -1388,9 +1385,9 @@ const userLayer = {
 
 const personalizedTheme = composeTheme(foundation, brandLayer, userLayer);
 
-// Apply theme (sets all CSS variables on document.documentElement)
+// ThemeManager holds the theme; pass it to createStyleSet with `themes` or `themeManager`.
+// Output classes still need a `theme` prop or `withTheme(id)`.
 const themeManager = new ThemeManager([personalizedTheme]);
-themeManager.setActiveTheme('foundation');
 
 // CSS variables cascade:
 // --spacing-unit: '0.375rem'                    (from userLayer)

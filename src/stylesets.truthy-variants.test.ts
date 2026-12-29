@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+
+// Flag props are typed boolean. These calls pass non-boolean values on purpose to test
+// runtime truthiness, so the cast is confined to this helper.
+const truthy = (value: unknown): boolean => value as boolean;
 import { createStyleSet } from "./stylesets";
 
 describe("createStyleSet - Truthy Variants", () => {
@@ -38,26 +42,26 @@ describe("createStyleSet - Truthy Variants", () => {
     });
 
     it("applies string variant when prop is truthy string", () => {
-      const result = styleSet({ focus: "yes" });
+      const result = styleSet({ focus: truthy("yes") });
       expect(result).toContain("ring-2");
       expect(result).toContain("ring-blue-500");
       expect(result).toContain("border-blue-500");
     });
 
     it("applies string variant when prop is truthy number", () => {
-      const result = styleSet({ focus: 1 });
+      const result = styleSet({ focus: truthy(1) });
       expect(result).toContain("ring-2");
       expect(result).toContain("ring-blue-500");
       expect(result).toContain("border-blue-500");
     });
 
     it("does not apply string variant when prop is 0", () => {
-      const result = styleSet({ focus: 0 });
+      const result = styleSet({ focus: truthy(0) });
       expect(result).not.toContain("ring-2");
     });
 
     it("does not apply string variant when prop is empty string", () => {
-      const result = styleSet({ focus: "" });
+      const result = styleSet({ focus: truthy("") });
       expect(result).not.toContain("ring-2");
     });
 
@@ -122,7 +126,7 @@ describe("createStyleSet - Truthy Variants", () => {
     });
 
     it("applies array variant when prop is truthy", () => {
-      const result = styleSet({ effect: "active" });
+      const result = styleSet({ effect: truthy("active") });
       expect(result).toContain("animate-pulse");
       expect(result).toContain("transition-all");
       expect(result).toContain("duration-300");
@@ -195,14 +199,14 @@ describe("createStyleSet - Truthy Variants", () => {
     });
 
     it("applies compound variant with truthy string value instead of true", () => {
-      const result = styleSet({ intent: "primary", focus: "active" });
+      const result = styleSet({ intent: "primary", focus: truthy("active") });
       expect(result).toContain("bg-blue-500");
       expect(result).toContain("ring-2");
       expect(result).toContain("ring-blue-500");
     });
 
     it("applies compound variant with truthy number value instead of true", () => {
-      const result = styleSet({ intent: "primary", focus: 1 });
+      const result = styleSet({ intent: "primary", focus: truthy(1) });
       expect(result).toContain("bg-blue-500");
       expect(result).toContain("ring-2");
       expect(result).toContain("ring-blue-500");
@@ -303,7 +307,7 @@ describe("createStyleSet - Truthy Variants", () => {
       const result = styleSet({
         intent: "default",
         size: "default",
-        focus: "active"
+        focus: truthy("active")
       });
 
       expect(result).toContain("focus:ring-2");

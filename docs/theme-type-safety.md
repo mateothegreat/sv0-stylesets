@@ -71,7 +71,8 @@ type AppThemeIds = ExtractThemeIdsFromArray<typeof themeConfigs>;
 // Create ThemeManager
 const manager = new ThemeManager(themeConfigs);
 
-// Type-safe theme switcher
+// Type-safe ThemeManager switcher. Changes the manager's active theme only;
+// StyleSet output still needs a `theme` prop or `withTheme(id)`.
 function setTheme(id: AppThemeIds): boolean {
   return manager.setActiveTheme(id);
 }
@@ -290,12 +291,11 @@ const card = createStyleSet({
   themeManager
 });
 
-// Change theme globally
-function setGlobalTheme(theme: ThemeIds): void {
-  themeManager.setActiveTheme(theme);
-}
+// Pick the theme per call. setActiveTheme() does not change StyleSet output.
+button({ size: "lg", theme: "dark" });
 
-setGlobalTheme("dark"); // Affects all StyleSets
+// Or bind a default theme to an instance
+const darkButton = button.withTheme("dark");
 ```
 
 ## API Reference
@@ -443,6 +443,6 @@ const configs = [
 
 ## See Also
 
-- [Full example with all patterns](../src/theme-types.example.ts)
+- [Full example with all patterns](../examples/theme-types.example.ts)
 - [Theme types test suite](../src/theme-types.test.ts)
 - [Main documentation](./README.md)

@@ -43,9 +43,10 @@ const withNull: TestType = {
 const withUndefined: TestType = {};
 
 // This should error - boolean not allowed
-// @ts-expect-error
 const wrongType: TestType = {
+  // @ts-expect-error
   spacing: true,
+  // @ts-expect-error
   padding: false
 };
 

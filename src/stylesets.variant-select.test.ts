@@ -307,8 +307,10 @@ describe("createStyleSet - variants.select()", () => {
         },
         accessibility: {
           highContrast: {
-            "px-4": "px-5",
-            "py-2": "py-3"
+            colorMap: {
+              "px-4": "px-5",
+              "py-2": "py-3"
+            }
           }
         }
       });

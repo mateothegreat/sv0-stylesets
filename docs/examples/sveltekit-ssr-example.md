@@ -187,7 +187,8 @@ export const load: LayoutServerLoad = async ({ cookies }) => {
   // Get user's theme preference from cookie
   const themeId = (cookies.get('theme') as ThemeId) || 'light';
 
-  // ✅ Create request-scoped ThemeManager (not global!)
+  // ✅ Request-scoped ThemeManager (not global!). It supplies CSS variables only.
+  // Class output comes from the `theme` prop passed to each StyleSet call.
   const themeManager = createThemeManager();
   themeManager.setActiveTheme(themeId);
 

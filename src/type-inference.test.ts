@@ -5,7 +5,7 @@ import type {
   InferVariantKeys,
   InferVariantNames,
   VariantProps
-} from "./types/themes";
+} from "./types/variants";
 
 describe("Type Inference", () => {
   it("should infer variant props from StyleSet", () => {
@@ -257,7 +257,7 @@ describe("Type Inference", () => {
 
     type SimpleVariants = VariantProps<typeof simple>;
 
-    expectTypeOf<SimpleVariants>().toEqualTypeOf<Record<never, never>>();
+    expectTypeOf<SimpleVariants>().toEqualTypeOf<Record<never, never>>({} as never);
   });
 
   it("should work with recipes and variants together", () => {

@@ -4,7 +4,7 @@
  * This demonstrates how to extract and constrain theme IDs for type-safe theme switching
  */
 
-import { createStyleSet, ThemeManager, type ExtractThemeIds, type ExtractThemeIdsFromArray } from "./index";
+import { createStyleSet, ThemeManager, type ExtractThemeIds, type ExtractThemeIdsFromArray } from "../src/index";
 
 // =============================================================================
 // METHOD 1: Type-safe themes with createStyleSet()
@@ -333,4 +333,4 @@ export {
 };
 
 // Example type exports for other modules
-export type { AppTheme, AppThemeIds, ButtonProps, DynamicThemeId, MyThemeIds };
+export type { AppThemeIds, ButtonProps, DynamicThemeId, MyThemeIds };

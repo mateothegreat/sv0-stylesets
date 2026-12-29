@@ -5,15 +5,36 @@ import { ThemeManager } from "./themes";
 import { TokenResolver } from "./tokens";
 import type {
   EnhancedStylerConfig as StylerConfig,
+  RecipeAccessors,
+  ThemeConfig,
+  ThemeManagerLike,
+  ThemeOverrides,
+  TokenRegistry,
   TokenResolutionContext,
   VariantProps,
   VariantSelectors
 } from "./types";
 
-/**
- * Helper function to detect if a value is a plain object
- */
-function isPlainObject(value: any): value is Record<string, any> {
+/** Recipe map as the StyleSet sees it: recipe name to classes, or no recipes at all. */
+type RecipeMap = Record<string, ClassValue> | undefined;
+
+/** Loose record used for flattened variant trees, where values are checked on use. */
+type Dict = Record<string, unknown>;
+
+/** Props accepted by a StyleSet call, before typing from the config is applied. */
+type CallProps = Dict & {
+  class?: ClassValue;
+  className?: ClassValue;
+  theme?: string;
+  accessibility?: boolean;
+};
+
+/* -------------------------------------------------------------------------------------------------
+ * Type guards. Runtime checks on untyped variant trees; nothing here asserts a type.
+ * ----------------------------------------------------------------------------------------------- */
+
+/** Narrows to a non-null, non-array object whose prototype is `Object.prototype`. */
+function isPlainObject(value: unknown): value is Dict {
   return (
     value !== null &&
     typeof value === "object" &&
@@ -22,190 +43,330 @@ function isPlainObject(value: any): value is Record<string, any> {
   );
 }
 
-/**
- * Helper function to detect if a variant definition is nested
- * A nested variant has all values as objects (not ClassValue primitives)
- */
-function isNestedVariant(variantDef: any): boolean {
-  if (!isPlainObject(variantDef)) {
-    return false;
-  }
+/** Narrows to a value clsx accepts (primitives, arrays, dictionaries, `null`, `undefined`). */
+function isClassValue(value: unknown): value is ClassValue {
+  const kind = typeof value;
+  return (
+    kind === "string" ||
+    kind === "number" ||
+    kind === "boolean" ||
+    kind === "bigint" ||
+    kind === "undefined" ||
+    kind === "object"
+  );
+}
 
-  const values = Object.values(variantDef);
-  if (values.length === 0) {
-    return false;
-  }
-
-  // Check if all values are plain objects (indicating nested structure)
-  // and none are ClassValue primitives (strings, arrays, numbers, booleans)
-  return values.every((value) => {
-    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-      return false;
-    }
-    if (Array.isArray(value)) {
-      return false;
-    }
-    return isPlainObject(value);
-  });
+/** A flag variant: a string or array of classes, applied when the prop is truthy. */
+function isFlagDefinition(definition: unknown): definition is string | ClassValue[] {
+  return typeof definition === "string" || Array.isArray(definition);
 }
 
 /**
- * Flatten nested variant props into a flat structure for class calculation
- * Example: { heading: { colors: "muted", spacing: "sm" } } => { "heading.colors": "muted", "heading.spacing": "sm" }
+ * A nested variant group: a plain object whose values are all plain objects. An empty object is
+ * not nested. Mirrors `IsNestedVariant` in `types/variants.ts`.
  */
-function flattenVariantProps(props: any, prefix = ""): Record<string, any> {
-  const result: Record<string, any> = {};
+function isNestedVariant(definition: unknown): definition is Dict {
+  if (!isPlainObject(definition)) {
+    return false;
+  }
+  const values = Object.values(definition);
+  return values.length > 0 && values.every(isPlainObject);
+}
 
+/** Classes of one named option of an options-style variant, or `undefined` when absent. */
+function optionClasses(definition: unknown, key: string): ClassValue {
+  if (!isPlainObject(definition) || !Object.hasOwn(definition, key)) {
+    return undefined;
+  }
+  const classes = definition[key];
+  return isClassValue(classes) ? classes : undefined;
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * Flattening and defaults
+ * ----------------------------------------------------------------------------------------------- */
+
+/**
+ * Flatten nested variant props into a flat structure for class calculation.
+ * Example: `{ heading: { colors: "muted" } }` => `{ "heading.colors": "muted" }`
+ */
+function flattenVariantProps(props: Dict, prefix = ""): Dict {
+  const result: Dict = {};
   for (const [key, value] of Object.entries(props)) {
     const fullKey = prefix ? `${prefix}.${key}` : key;
-
     if (isPlainObject(value)) {
-      // Recursively flatten nested objects
       Object.assign(result, flattenVariantProps(value, fullKey));
     } else {
       result[fullKey] = value;
     }
   }
-
   return result;
 }
 
 /**
- * Flatten nested variant definitions into a flat structure
- * Example: { heading: { colors: { muted: "..." } } } => { "heading.colors": { muted: "..." } }
+ * Flatten nested variant definitions into leaf definitions.
+ * Example: `{ heading: { colors: { muted: "..." } } }` => `{ "heading.colors": { muted: "..." } }`
  */
-function flattenVariantDefinitions(variants: any, prefix = ""): Record<string, any> {
-  const result: Record<string, any> = {};
-
+function flattenVariantDefinitions(variants: Dict, prefix = ""): Dict {
+  const result: Dict = {};
   for (const [key, value] of Object.entries(variants)) {
     const fullKey = prefix ? `${prefix}.${key}` : key;
-
     if (isNestedVariant(value)) {
-      // Recursively flatten nested variant groups
       Object.assign(result, flattenVariantDefinitions(value, fullKey));
     } else {
-      // This is a leaf variant - store it
       result[fullKey] = value;
     }
   }
-
   return result;
 }
 
 /**
- * Create variant selectors recursively for nested variants
+ * Resolve the default classes for one flat variant path.
+ * Priority: `defaultVariants` entry, then the `default` option, then nothing.
  */
-function createVariantSelectors(variants: any): any {
-  const selectors: any = {};
+function resolveVariantDefault(path: string, flatVariants: Dict, flatDefaults: Dict): ClassValue {
+  if (!Object.hasOwn(flatVariants, path)) {
+    return undefined;
+  }
+  const definition = flatVariants[path];
+  if (!definition) {
+    return undefined;
+  }
 
-  for (const [key, value] of Object.entries(variants)) {
-    if (isNestedVariant(value)) {
-      // Recursively create selectors for nested variants
-      selectors[key] = createVariantSelectors(value);
-    } else {
-      // Create selector function for leaf variant
-      selectors[key] = (val: any) => {
-        // For string/array variants (truthy flags)
-        if (typeof value === "string" || Array.isArray(value)) {
-          return val ? clsx(value) : "";
-        }
-
-        // For object-style variants
-        if (value && typeof value === "object") {
-          const classes = value[String(val)];
-          return classes ? clsx(classes) : "";
-        }
-
-        return "";
-      };
+  const defaultValue = Object.hasOwn(flatDefaults, path) ? flatDefaults[path] : undefined;
+  if (defaultValue !== undefined && defaultValue !== null) {
+    if (isFlagDefinition(definition)) {
+      return defaultValue ? definition : undefined;
+    }
+    if (isPlainObject(definition)) {
+      return optionClasses(definition, String(defaultValue));
     }
   }
 
+  return optionClasses(definition, "default");
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * Variant selectors (`variants.intent('primary')`) and `variants.select(...)`
+ * ----------------------------------------------------------------------------------------------- */
+
+/** Classes for one leaf variant given a selected value. */
+function selectLeaf(definition: unknown, value: unknown): string {
+  if (isFlagDefinition(definition)) {
+    return value ? clsx(definition) : "";
+  }
+  const classes = optionClasses(definition, String(value));
+  return classes ? clsx(classes) : "";
+}
+
+/** Build the callable selector for every variant group, recursing into nested groups. */
+function createVariantSelectors(variants: Dict): Dict {
+  const selectors: Dict = {};
+  for (const [key, definition] of Object.entries(variants)) {
+    selectors[key] = isNestedVariant(definition)
+      ? createVariantSelectors(definition)
+      : (value?: unknown) => selectLeaf(definition, value);
+  }
   return selectors;
 }
 
 /**
- * Resolve default value for a variant path
- * Priority: defaultVariants > 'default' key > undefined
+ * Classes for one `variants.select` string selector. Single resolver for all forms:
+ * - `"group"` with children: the default of every child path.
+ * - `"path"` exact leaf: `"parent.option"` picks that option, otherwise the leaf default.
+ * - `"path.value"`: a flag path with value `"true"`, or an option of a dotted path.
+ * - `"name"` top-level leaf: its default.
  */
-function resolveVariantDefault(
-  variantPath: string,
-  flatVariants: Record<string, any>,
-  flatDefaultVariants: Record<string, any> | undefined
-): string | undefined {
-  const variantDefinition = flatVariants[variantPath];
+function selectByPath(
+  flatVariants: Dict,
+  flatDefaults: Dict,
+  selector: string
+): ClassValue[] {
+  const defaultOf = (path: string): ClassValue =>
+    resolveVariantDefault(path, flatVariants, flatDefaults);
 
-  if (!variantDefinition) {
-    return undefined;
+  const childPaths = Object.keys(flatVariants).filter((key) => key.startsWith(`${selector}.`));
+  if (childPaths.length > 0) {
+    return childPaths.map(defaultOf);
   }
 
-  // Priority 1: Check defaultVariants
-  const defaultValue = flatDefaultVariants?.[variantPath];
-  if (defaultValue !== undefined && defaultValue !== null) {
-    if (typeof variantDefinition === "string" || Array.isArray(variantDefinition)) {
-      return defaultValue ? variantDefinition : undefined;
-    } else if (typeof variantDefinition === "object") {
-      return variantDefinition[String(defaultValue)];
+  const dot = selector.lastIndexOf(".");
+
+  if (Object.hasOwn(flatVariants, selector)) {
+    if (dot > 0) {
+      const parent = flatVariants[selector.slice(0, dot)];
+      const last = selector.slice(dot + 1);
+      if (isPlainObject(parent) && Object.hasOwn(parent, last)) {
+        return [optionClasses(parent, last)];
+      }
+    }
+    return [defaultOf(selector)];
+  }
+
+  if (dot < 0) {
+    return [];
+  }
+
+  const path = selector.slice(0, dot);
+  const value = selector.slice(dot + 1);
+  if (!Object.hasOwn(flatVariants, path)) {
+    return [];
+  }
+  const definition = flatVariants[path];
+  if (isFlagDefinition(definition)) {
+    return value === "true" ? [definition] : [];
+  }
+  if (isPlainObject(definition) && value && Object.hasOwn(definition, value)) {
+    return [optionClasses(definition, value)];
+  }
+  return [];
+}
+
+/** Classes for one `variants.select` object selector, with defaults for unset siblings. */
+function selectByObject(flatVariants: Dict, flatDefaults: Dict, selector: Dict): ClassValue[] {
+  const flattened = flattenVariantProps(selector);
+  const classes: ClassValue[] = [];
+  const parentPaths = new Set<string>();
+
+  for (const [path, value] of Object.entries(flattened)) {
+    if (value === null || value === undefined || !Object.hasOwn(flatVariants, path)) {
+      continue;
+    }
+    const dot = path.lastIndexOf(".");
+    if (dot > 0) {
+      parentPaths.add(path.slice(0, dot));
+    }
+
+    const definition = flatVariants[path];
+    if (isFlagDefinition(definition)) {
+      if (value) {
+        classes.push(definition);
+      }
+    } else {
+      classes.push(optionClasses(definition, String(value)));
     }
   }
 
-  // Priority 2: Check for 'default' key in variant definition
-  if (typeof variantDefinition === "object" && "default" in variantDefinition) {
-    return variantDefinition.default;
+  for (const parentPath of parentPaths) {
+    const prefix = `${parentPath}.`;
+    for (const key of Object.keys(flatVariants)) {
+      if (key.startsWith(prefix) && !Object.hasOwn(flattened, key)) {
+        classes.push(resolveVariantDefault(key, flatVariants, flatDefaults));
+      }
+    }
   }
 
-  return undefined;
+  return classes;
 }
 
-class RecipeSelector {
-  #classValue: ClassValue;
-  #tokenResolver?: TokenResolver | undefined;
-  #accessibilityManager?: AccessibilityManager | undefined;
-  #context?: TokenResolutionContext | undefined;
+/* -------------------------------------------------------------------------------------------------
+ * Token + accessibility pipeline shared by every class path
+ * ----------------------------------------------------------------------------------------------- */
 
-  constructor(
-    classValue: ClassValue,
-    tokenResolver?: TokenResolver,
-    accessibilityManager?: AccessibilityManager,
-    context?: TokenResolutionContext
-  ) {
+/** Per-call rendering state: token resolver for the active theme, its context, and a11y. */
+type Scope = {
+  tokens: TokenResolver;
+  context: TokenResolutionContext;
+  a11y: AccessibilityManager;
+};
+
+/**
+ * Shared tail of every class path: resolve `{category.token}` references, apply accessibility
+ * rewrites when enabled, then merge conflicting Tailwind classes.
+ */
+function finalize(classes: ClassValue, scope: Scope, accessibility: boolean): string {
+  const resolved = scope.tokens.replaceTokens(clsx(classes), scope.context).value;
+  return twMerge(accessibility ? scope.a11y.enhance(resolved) : resolved);
+}
+
+/**
+ * Accessor for one recipe. `with()` and `toString()` both render through `render`, so they share
+ * the token and accessibility pipeline of the StyleSet that created them.
+ */
+class RecipeSelector {
+  readonly #classValue: ClassValue;
+  readonly #render: (classes: ClassValue) => string;
+
+  constructor(classValue: ClassValue, render: (classes: ClassValue) => string) {
     this.#classValue = classValue;
-    this.#tokenResolver = tokenResolver;
-    this.#accessibilityManager = accessibilityManager;
-    this.#context = context;
+    this.#render = render;
   }
 
   with(...overrides: ClassValue[]): string {
-    const combined = clsx(this.#classValue, overrides);
-    return this.#processClasses(combined);
+    return this.#render([this.#classValue, overrides]);
   }
 
   toString(): string {
-    return this.#processClasses(clsx(this.#classValue));
-  }
-
-  #processClasses(classes: string): string {
-    let result = classes;
-
-    if (this.#tokenResolver && this.#context) {
-      if (this.#context.theme?.tokens) {
-        for (const [category, tokens] of Object.entries(this.#context.theme.tokens)) {
-          if (tokens) {
-            this.#tokenResolver.register(category, tokens);
-          }
-        }
-      }
-      const tokenResult = this.#tokenResolver.replaceTokens(result, this.#context);
-      result = tokenResult.value;
-    }
-
-    if (this.#accessibilityManager) {
-      result = this.#accessibilityManager.enhance(result);
-    }
-
-    return twMerge(result);
+    return this.#render(this.#classValue);
   }
 }
+
+/**
+ * Names that a recipe cannot use: StyleSet members and type-only phantoms. A recipe with one of
+ * these names would overwrite the member through `defineProperty`.
+ */
+const RESERVED_RECIPE_NAMES: ReadonlySet<string> = new Set([
+  "select",
+  "variants",
+  "tokens",
+  "accessibility",
+  "themes",
+  "withTheme",
+  "withAccessibility",
+  "__recipes",
+  "__variants"
+]);
+
+/** Throws when a recipe name collides with a StyleSet member. */
+function assertRecipeNames(recipes: Dict | undefined): void {
+  if (!recipes) {
+    return;
+  }
+  for (const name of Object.keys(recipes)) {
+    if (RESERVED_RECIPE_NAMES.has(name)) {
+      throw new Error(
+        `createStyleSet: recipe name "${name}" is reserved. It would overwrite the StyleSet member of the same name. Rename the recipe.`
+      );
+    }
+  }
+}
+
+/** A non-empty plain object whose values are all booleans: a clsx class dictionary. */
+function isClassDictionary(value: unknown): boolean {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  const values = Object.values(value);
+  return values.length > 0 && values.every((item) => typeof item === "boolean");
+}
+
+/**
+ * Throws on class dictionaries that a nested group would swallow. A group whose values are all
+ * plain objects is read as nested, so an option such as `{ primary: { 'ring-2': true } }` is
+ * misread as a group and its classes are never applied. Recurses through nested groups.
+ */
+function assertVariantGroups(group: Dict, path: string): void {
+  for (const [key, definition] of Object.entries(group)) {
+    if (!isNestedVariant(definition)) {
+      continue;
+    }
+    const fullKey = path ? `${path}.${key}` : key;
+    for (const [optionKey, option] of Object.entries(definition)) {
+      if (isClassDictionary(option)) {
+        throw new Error(
+          `createStyleSet: variant "${fullKey}" option "${optionKey}" is a class dictionary. ` +
+            `"${fullKey}" has only object values, so it is read as a nested group and the classes are never applied. ` +
+            `Use a class string or array for the option (e.g. "ring-2"), or add a string option so "${fullKey}" is a leaf.`
+        );
+      }
+    }
+    assertVariantGroups(definition, fullKey);
+  }
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * StyleSet type and construction
+ * ----------------------------------------------------------------------------------------------- */
 
 export type StyleSet<
   V,
@@ -226,21 +387,239 @@ export type StyleSet<
   select: (...keys: (keyof NonNullable<R> | ClassValue)[]) => string;
   tokens: TokenResolver;
   accessibility: AccessibilityManager;
-  themes: ThemeManager;
+  themes: ThemeManagerLike;
+  /**
+   * Returns a new StyleSet that shares this one's ThemeManager, base tokens, and accessibility
+   * manager, with `themeId` as its default theme. Unknown ids fall back to no theme. Does not
+   * change the shared ThemeManager's active theme.
+   */
   withTheme: (themeId: ThemeIds) => StyleSet<V, R, ThemeIds>;
+  /**
+   * Returns a new StyleSet with accessibility enhancements on or off. Does not modify this
+   * StyleSet.
+   */
   withAccessibility: (enabled: boolean) => StyleSet<V, R, ThemeIds>;
-} & (R extends Record<string, ClassValue>
-  ? { [K in keyof R]: RecipeSelector } & { __recipes?: R }
-  : {});
+} & RecipeAccessors<R, RecipeSelector> &
+  TypeOnlyPhantoms<V, R>;
 
 /**
- * Create an enhanced StyleSet with token resolution, accessibility, and theming support
+ * Type-only phantoms on every StyleSet type. They are never set at runtime, so `instance.__recipes`
+ * and `instance.__variants` are `undefined` in JavaScript. They exist so `InferRecipeNames` and
+ * `InferVariantNames` / `InferVariantKeys` can read the config types from `typeof instance`.
+ * `createStyleSet` rejects recipe and variant names that would collide with them.
+ */
+type TypeOnlyPhantoms<V, R> = { __variants?: V } & (R extends Record<string, ClassValue>
+  ? { __recipes?: R }
+  : Record<never, never>);
+
+/**
+ * State built once per `createStyleSet` call and shared by every StyleSet derived from it
+ * (`withTheme`, `withAccessibility`). Nothing here depends on the active theme of a call.
+ */
+type Core<V, R extends RecipeMap> = {
+  base: ClassValue;
+  compoundVariants: StylerConfig<V, R>["compoundVariants"];
+  recipes: Record<string, ClassValue> | undefined;
+  flatVariants: Dict;
+  flatDefaults: Dict;
+  variantSelectors: Dict | undefined;
+  baseTokens: TokenRegistry | undefined;
+  /** Resolver for base tokens only (no theme). Exposed as `instance.tokens`. */
+  baseResolver: TokenResolver;
+  a11y: AccessibilityManager;
+  themeManager: ThemeManagerLike;
+  /** One resolver per theme object, holding base tokens overlaid with that theme's tokens. */
+  resolvers: WeakMap<ThemeConfig, TokenResolver>;
+};
+
+/** Per-StyleSet settings: its default theme and whether a11y is on by default. */
+type Options = {
+  theme: ThemeConfig | undefined;
+  accessibility: boolean;
+};
+
+/** Token resolver for a theme. Built from base tokens, cached per theme object. */
+function resolverFor<V, R extends RecipeMap>(core: Core<V, R>, theme: ThemeConfig | undefined): TokenResolver {
+  if (!theme?.tokens) {
+    return core.baseResolver;
+  }
+  const cached = core.resolvers.get(theme);
+  if (cached) {
+    return cached;
+  }
+  const resolver = new TokenResolver(core.baseTokens);
+  for (const [category, tokens] of Object.entries(theme.tokens)) {
+    if (tokens) {
+      resolver.register(category, tokens);
+    }
+  }
+  core.resolvers.set(theme, resolver);
+  return resolver;
+}
+
+/** Rendering scope for a theme, using the current accessibility preferences. */
+function scopeFor<V, R extends RecipeMap>(core: Core<V, R>, theme: ThemeConfig | undefined): Scope {
+  return {
+    tokens: resolverFor(core, theme),
+    context: { theme, preferences: core.a11y.getPreferences() },
+    a11y: core.a11y
+  };
+}
+
+/** Resolve a `select()` key: a recipe name becomes its classes, anything else passes through. */
+function resolveSelectKey(recipes: Record<string, ClassValue> | undefined, key: unknown): ClassValue {
+  if (typeof key === "string" && recipes && Object.hasOwn(recipes, key)) {
+    return recipes[key];
+  }
+  return isClassValue(key) ? key : undefined;
+}
+
+/** Build one StyleSet instance over the shared `core`. */
+function buildStyleSet<V, R extends RecipeMap, ThemeIds extends string>(
+  core: Core<V, R>,
+  options: Options
+): StyleSet<V, R, ThemeIds> {
+  const { flatVariants, flatDefaults } = core;
+
+  const call = (props: CallProps = {}, ...rest: ClassValue[]): string => {
+    const {
+      class: classProp,
+      className,
+      theme,
+      accessibility: a11yProp,
+      ...variantProps
+    } = props;
+
+    // A per-call theme overrides the default. An unknown id resolves to no theme.
+    const activeTheme = theme === undefined ? options.theme : core.themeManager.getTheme(theme);
+    const scope = scopeFor(core, activeTheme);
+    core.a11y.setContext(scope.context);
+
+    // `null` overrides a default; `undefined` keeps it.
+    const filtered = Object.fromEntries(
+      Object.entries(flattenVariantProps(variantProps)).filter(([, value]) => value !== undefined)
+    );
+    const finalProps: Dict = { ...flatDefaults, ...filtered };
+
+    const variantClasses = Object.keys(flatVariants).map((key) => {
+      const value = finalProps[key];
+      if (value === null || value === undefined) {
+        return null;
+      }
+      const definition = flatVariants[key];
+      if (isFlagDefinition(definition)) {
+        return value ? definition : null;
+      }
+      return optionClasses(definition, String(value));
+    });
+
+    const compoundClasses = (core.compoundVariants ?? []).map((compound) => {
+      const { class: compoundClass, ...conditions } = compound;
+      const isMatch = Object.entries(flattenVariantProps(conditions)).every(([key, expected]) => {
+        const actual = finalProps[key];
+        const definition = Object.hasOwn(flatVariants, key) ? flatVariants[key] : undefined;
+        // Flags match on truthiness; options match on strict equality.
+        if (isFlagDefinition(definition) && definition) {
+          return Boolean(actual) === Boolean(expected);
+        }
+        return actual === expected;
+      });
+      return isMatch ? compoundClass : null;
+    });
+
+    const combined = clsx(
+      core.base,
+      variantClasses,
+      compoundClasses,
+      classProp,
+      className,
+      ...rest
+    );
+    return finalize(combined, scope, a11yProp ?? options.accessibility);
+  };
+
+  const select = (...keys: (keyof R | ClassValue)[]): string => {
+    const classValues = keys.map((key) => resolveSelectKey(core.recipes, key));
+    return finalize(
+      classValues,
+      scopeFor(core, options.theme),
+      options.accessibility
+    );
+  };
+
+  const selectVariants = (...selectors: (string | Dict)[]): string => {
+    const classValues: ClassValue[] = [];
+    for (const selector of selectors) {
+      classValues.push(
+        ...(isPlainObject(selector)
+          ? selectByObject(flatVariants, flatDefaults, selector)
+          : selectByPath(flatVariants, flatDefaults, selector))
+      );
+    }
+    return finalize(classValues, scopeFor(core, options.theme), options.accessibility);
+  };
+
+  const variants: Dict = core.variantSelectors
+    ? { ...core.variantSelectors, select: selectVariants }
+    : {};
+
+  const instance = Object.assign(call, {
+    variants,
+    select,
+    tokens: core.baseResolver,
+    accessibility: core.a11y,
+    themes: core.themeManager,
+    withTheme: (themeId: ThemeIds) =>
+      buildStyleSet<V, R, ThemeIds>(core, {
+        theme: core.themeManager.getTheme(themeId),
+        accessibility: options.accessibility
+      }),
+    withAccessibility: (enabled: boolean) =>
+      buildStyleSet<V, R, ThemeIds>(core, { theme: options.theme, accessibility: enabled })
+  });
+
+  if (core.recipes) {
+    const recipes = core.recipes;
+    for (const name of Object.keys(recipes)) {
+      Object.defineProperty(instance, name, {
+        get: () =>
+          new RecipeSelector(recipes[name], (classes) =>
+            finalize(classes, scopeFor(core, options.theme), options.accessibility)
+          ),
+        enumerable: true
+      });
+    }
+  }
+
+  return instance as StyleSet<V, R, ThemeIds>;
+}
+
+/**
+ * Create an enhanced StyleSet with token resolution, accessibility, and theming support.
+ *
+ * Theme overrides are given once, in `themes`. Their keys become the `theme` prop type. A `theme`
+ * call prop applies to that call only and never changes the shared ThemeManager.
+ *
+ * Variant tree rules (checked at runtime; a violation throws):
+ * - A variant object whose values are all plain objects is a nested group. Its leaves hold class
+ *   strings or arrays, e.g. `{ colors: { muted: "text-gray-500" } }`.
+ * - A variant object with any non-object value is a leaf of named options, e.g.
+ *   `{ primary: "bg-blue-600", ghost: "bg-transparent" }`.
+ * - A nested group may not hold a class dictionary (an object whose values are all booleans) as a
+ *   direct child. `{ primary: { "ring-2": true } }` throws, because that object is read as a group.
+ *   Write `{ primary: "ring-2" }` instead.
+ * - A variant named `select` throws, since it would overwrite `variants.select`.
+ * - A recipe whose name is a StyleSet member (`select`, `variants`, `tokens`, `accessibility`,
+ *   `themes`, `withTheme`, `withAccessibility`, `__recipes`, `__variants`) throws.
  */
 export function createStyleSet<
+  // `any` here keeps an omitted `variants` typed as a permissive record. `unknown` would make
+  // VariantProps resolve to `never` values.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   V extends Record<string, any>,
-  R extends Record<string, ClassValue>,
-  T extends Record<string, any> = Record<string, any>
->(config: StylerConfig<V, R> & { themes?: T }): StyleSet<V, R, keyof T & string> {
+  R extends Record<string, ClassValue> = Record<never, ClassValue>,
+  T extends ThemeOverrides<V, R> = ThemeOverrides<V, R>
+>(config: StylerConfig<V, R, T>): StyleSet<V, R, keyof T & string> {
   const {
     base,
     variants,
@@ -253,434 +632,54 @@ export function createStyleSet<
     themeManager: externalThemeManager
   } = config;
 
-  // Flatten nested variants and defaultVariants for easier processing
-  const flatVariants = variants ? flattenVariantDefinitions(variants) : undefined;
-  const flatDefaultVariants = defaultVariants ? flattenVariantProps(defaultVariants) : undefined;
+  assertRecipeNames(recipes);
+  if (variants) {
+    if (Object.hasOwn(variants, "select")) {
+      throw new Error(
+        'createStyleSet: variant name "select" is reserved. It would overwrite variants.select. Rename the variant.'
+      );
+    }
+    assertVariantGroups(variants, "");
+  }
 
-  const tokenResolver = new TokenResolver(tokens);
-  const accessibilityManager = new AccessibilityManager(accessibility, tokenResolver);
-  const themeManager = externalThemeManager || new ThemeManager();
+  const themeManager: ThemeManagerLike = externalThemeManager ?? new ThemeManager();
 
-  // Register themes if provided.
+  // Register each theme, merged with the base config.
   if (themes) {
-    Object.entries(themes).forEach(([themeId, themeConfig]) => {
-      // Create full theme config by merging with base config.
-      const fullThemeConfig = {
+    for (const [themeId, override] of Object.entries(themes)) {
+      themeManager.registerTheme({
         id: themeId,
         name: themeId,
-        tokens: { ...tokens, ...themeConfig.tokens },
-        accessibility: { ...accessibility, ...themeConfig.accessibility },
-        base: themeConfig.base || base
-      };
-      themeManager.registerTheme(fullThemeConfig);
-    });
-  }
-
-  let currentTheme: string | undefined;
-  let accessibilityEnabled = true;
-
-  const instance = ((
-    props?: VariantProps<StylerConfig<V, R>> & {
-      class?: ClassValue;
-      className?: ClassValue;
-      theme?: string;
-      accessibility?: boolean;
-    },
-    ...rest: ClassValue[]
-  ): string => {
-    // Filter out non-variant props.
-    const {
-      class: classProp,
-      className,
-      theme,
-      accessibility: a11yProp,
-      ...variantProps
-    } = props || {};
-
-    /**
-     * Set theme if provided, or reset to default if undefined.
-     */
-    if (theme !== currentTheme) {
-      if (theme) {
-        themeManager.setActiveTheme(theme);
-        currentTheme = theme;
-
-        // Update token resolver with theme-specific tokens.
-        const activeTheme = themeManager.getActiveTheme();
-        if (activeTheme && activeTheme.tokens) {
-          // Clear cache and restore base tokens + theme tokens.
-          tokenResolver.clearCache();
-
-          // First register base tokens.
-          Object.entries(tokens ?? {}).forEach(([category, categoryTokens]) => {
-            if (categoryTokens) {
-              tokenResolver.register(category, categoryTokens);
-            }
-          });
-
-          // Then register theme-specific tokens (overwrites base tokens).
-          Object.entries(activeTheme.tokens).forEach(([category, themeTokens]) => {
-            if (themeTokens) {
-              tokenResolver.register(category, themeTokens);
-            }
-          });
-        }
-      } else {
-        // Reset to default theme (no theme).
-        themeManager.setActiveTheme(undefined);
-        currentTheme = undefined;
-
-        // Clear cache and restore only base tokens.
-        tokenResolver.clearCache();
-        Object.entries(tokens || {}).forEach(([category, categoryTokens]) => {
-          if (categoryTokens) {
-            tokenResolver.register(category, categoryTokens);
-          }
-        });
-      }
-    }
-
-    /**
-     * Update accessibility preference.
-     */
-    const shouldApplyA11y = a11yProp ?? accessibilityEnabled;
-
-    /**
-     * Create resolution context.
-     */
-    const context: TokenResolutionContext = {
-      theme: themeManager.getActiveTheme(),
-      preferences: accessibilityManager.getPreferences()
-    };
-
-    /**
-     * Set context on accessibility manager for token resolution.
-     */
-    accessibilityManager.setContext(context);
-
-    /**
-     * Filter and merge variant props with defaults.
-     *
-     * @remarks
-     * Note: null values explicitly override defaults, undefined values use defaults.
-     */
-    // Flatten nested variant props for easier processing
-    const flatVariantProps = flattenVariantProps(variantProps);
-
-    const filteredProps = Object.fromEntries(
-      Object.entries(flatVariantProps).filter(([_, value]) => value !== undefined)
-    );
-    const finalProps = { ...flatDefaultVariants, ...filteredProps };
-
-    /**
-     * Calculate variant classes.
-     */
-    const variantClasses = flatVariants
-      ? Object.keys(flatVariants).map((variantKey) => {
-          const variantValue = finalProps[variantKey as keyof typeof finalProps];
-          if (variantValue === null || variantValue === undefined) return null;
-
-          const variantDefinition = (flatVariants as any)[variantKey];
-
-          // Check if this is a string-style variant (truthy flag).
-          if (typeof variantDefinition === "string" || Array.isArray(variantDefinition)) {
-            // For string/array variants, apply the value if the prop is truthy.
-            return variantValue ? variantDefinition : null;
-          }
-
-          // Otherwise, it's an object-style variant (named options).
-          return variantDefinition[String(variantValue)];
-        })
-      : [];
-
-    /**
-     * Calculate compound variant classes.
-     */
-    const compoundClasses = compoundVariants
-      ? compoundVariants.map((compound) => {
-          const { class: compoundClass, ...conditions } = compound;
-          // Flatten compound variant conditions for matching
-          const flatConditions = flattenVariantProps(conditions);
-          const isMatch = Object.entries(flatConditions).every(([key, value]) => {
-            const propValue = finalProps[key as keyof typeof finalProps];
-            const variantDefinition = flatVariants ? (flatVariants as any)[key] : undefined;
-
-            // For string/array variants (truthy flags), check if both are truthy/falsy.
-            if (
-              variantDefinition &&
-              (typeof variantDefinition === "string" || Array.isArray(variantDefinition))
-            ) {
-              // Both should be truthy or both should be falsy.
-              return Boolean(propValue) === Boolean(value);
-            }
-
-            // For object-style variants, use strict equality.
-            return propValue === value;
-          });
-          return isMatch ? compoundClass : null;
-        })
-      : [];
-
-    // Combine all classes.
-    const combinedClasses = clsx(
-      base,
-      variantClasses,
-      compoundClasses,
-      classProp,
-      className,
-      ...rest
-    );
-
-    // Process through token resolver.
-    let result = combinedClasses;
-    const tokenResult = tokenResolver.replaceTokens(result, context);
-    result = tokenResult.value;
-
-    // Apply accessibility enhancements if enabled.
-    if (shouldApplyA11y) {
-      result = accessibilityManager.enhance(result);
-    }
-
-    return twMerge(result);
-  }) as StyleSet<V, R, keyof T & string>;
-
-  instance.select = (...keys: (keyof R | ClassValue)[]): string => {
-    // Ensure tokens are updated if theme has changed.
-    const activeTheme = themeManager.getActiveTheme();
-    if (activeTheme && activeTheme.tokens) {
-      Object.entries(activeTheme.tokens).forEach(([category, tokens]) => {
-        if (tokens) {
-          tokenResolver.register(category, tokens);
-        }
+        tokens: { ...tokens, ...override.tokens },
+        accessibility: { ...accessibility, ...override.accessibility },
+        base: override.base || base
       });
     }
-
-    const context: TokenResolutionContext = {
-      theme: themeManager.getActiveTheme(),
-      preferences: accessibilityManager.getPreferences()
-    };
-
-    const classValues = keys.map((key) =>
-      recipes && typeof key === "string" && key in recipes ? recipes[key] : key
-    );
-
-    let combined = clsx(classValues);
-
-    // Process through token resolver.
-    const tokenResult = tokenResolver.replaceTokens(combined, context);
-    combined = tokenResult.value;
-
-    // Apply accessibility enhancements.
-    if (accessibilityEnabled) {
-      combined = accessibilityManager.enhance(combined);
-    }
-
-    return twMerge(combined);
-  };
-
-  // Create variant selector functions recursively.
-  instance.variants = variants ? (createVariantSelectors(variants) as VariantSelectors<V>) : ({} as any);
-
-  // Add select method to variants object
-  if (instance.variants && flatVariants) {
-    (instance.variants as any).select = (...selectors: (string | Record<string, any>)[]): string => {
-      const classValues: ClassValue[] = [];
-
-      // Process each selector (can be string or object)
-      for (const selector of selectors) {
-        // If selector is an object, flatten it and convert to string selectors
-        if (isPlainObject(selector)) {
-          const flattened = flattenVariantProps(selector);
-
-          // Track which parent paths we've seen to apply defaults for siblings
-          const parentPaths = new Set<string>();
-
-          // First, collect all classes for explicitly provided values
-          for (const [path, value] of Object.entries(flattened)) {
-            if (value === null || value === undefined) continue;
-
-            if (path in flatVariants) {
-              const variantDefinition = flatVariants[path];
-
-              // Track parent path for nested variant defaults
-              const lastDotIndex = path.lastIndexOf('.');
-              if (lastDotIndex > 0) {
-                parentPaths.add(path.substring(0, lastDotIndex));
-              }
-
-              // Handle truthy variants (string/array)
-              if (typeof variantDefinition === "string" || Array.isArray(variantDefinition)) {
-                if (value) {
-                  classValues.push(variantDefinition);
-                }
-              }
-              // Handle object-style variants
-              else if (typeof variantDefinition === "object" && String(value) in variantDefinition) {
-                classValues.push(variantDefinition[String(value)]);
-              }
-            }
-          }
-
-          // Then, apply defaults for sibling variants that weren't explicitly set
-          for (const parentPath of parentPaths) {
-            const prefix = parentPath + ".";
-            const siblingVariants = Object.keys(flatVariants).filter(key =>
-              key.startsWith(prefix) && !flattened.hasOwnProperty(key)
-            );
-
-            for (const siblingPath of siblingVariants) {
-              const defaultClass = resolveVariantDefault(siblingPath, flatVariants, flatDefaultVariants);
-              if (defaultClass) {
-                classValues.push(defaultClass);
-              }
-            }
-          }
-
-          continue;
-        }
-
-        // Process string selector (existing logic)
-        // First, check if this is a parent path (has children in flatVariants)
-        const prefix = selector + ".";
-        const childVariants = Object.keys(flatVariants).filter(key => key.startsWith(prefix));
-
-        if (childVariants.length > 0) {
-          // This is a parent variant - collect all child defaults
-          for (const childPath of childVariants) {
-            const defaultClass = resolveVariantDefault(childPath, flatVariants, flatDefaultVariants);
-            if (defaultClass) {
-              classValues.push(defaultClass);
-            }
-          }
-        } else if (selector.includes('.')) {
-          // Not a parent, check if it's an exact path or path.value format
-          if (selector in flatVariants) {
-            // This is an exact variant path
-            const variantDefinition = flatVariants[selector];
-
-            // Check if the last part is actually a value (not a variant path)
-            const parts = selector.split('.');
-            const lastPart = parts[parts.length - 1];
-            const parentPath = parts.slice(0, -1).join('.');
-
-            // If parent path exists and last part is a key in it, treat as explicit value
-            if (parentPath in flatVariants) {
-              const parentDef = flatVariants[parentPath];
-              if (typeof parentDef === "object" && lastPart in parentDef) {
-                // This is "path.value" format - use explicit value
-                classValues.push(parentDef[lastPart]);
-                continue;
-              }
-            }
-
-            // Otherwise, treat as a variant path and resolve its default
-            const defaultClass = resolveVariantDefault(selector, flatVariants, flatDefaultVariants);
-            if (defaultClass) {
-              classValues.push(defaultClass);
-            }
-          } else {
-            // Try parsing as "path.value" format
-            const parts = selector.split('.');
-            const value = parts.pop(); // Last part is the value
-            const path = parts.join('.'); // Rest is the path
-
-            if (path in flatVariants) {
-              const variantDefinition = flatVariants[path];
-              if (typeof variantDefinition === "string" || Array.isArray(variantDefinition)) {
-                if (value === "true") {
-                  classValues.push(variantDefinition);
-                }
-              } else if (value && typeof variantDefinition === "object" && value in variantDefinition) {
-                classValues.push(variantDefinition[value]);
-              }
-            }
-          }
-        } else {
-          // No dots and no children - this is a top-level leaf variant
-          if (selector in flatVariants) {
-            const defaultClass = resolveVariantDefault(selector, flatVariants, flatDefaultVariants);
-            if (defaultClass) {
-              classValues.push(defaultClass);
-            }
-          }
-        }
-      }
-
-      // Combine and merge all classes
-      const combined = clsx(classValues);
-
-      // Process through token resolver if available
-      let result = combined;
-      if (tokenResolver) {
-        const context: TokenResolutionContext = {
-          theme: themeManager.getActiveTheme(),
-          preferences: accessibilityManager.getPreferences()
-        };
-        const tokenResult = tokenResolver.replaceTokens(result, context);
-        result = tokenResult.value;
-      }
-
-      // Apply accessibility enhancements if enabled
-      if (accessibilityEnabled && accessibilityManager) {
-        result = accessibilityManager.enhance(result);
-      }
-
-      return twMerge(result);
-    };
   }
 
-  // Expose managers.
-  instance.tokens = tokenResolver;
-  instance.accessibility = accessibilityManager;
-  instance.themes = themeManager;
+  const baseResolver = new TokenResolver(tokens);
 
-  // Theme switching utility.
-  instance.withTheme = (themeId: keyof T & string): StyleSet<V, R, keyof T & string> => {
-    return createStyleSet({
-      ...config,
-      themes: { ...themes, [themeId]: themes?.[themeId] || {} }
-    });
+  const core: Core<V, R> = {
+    base,
+    compoundVariants,
+    recipes,
+    flatVariants: variants ? flattenVariantDefinitions(variants) : {},
+    flatDefaults: defaultVariants ? flattenVariantProps(defaultVariants) : {},
+    variantSelectors: variants ? createVariantSelectors(variants) : undefined,
+    baseTokens: tokens,
+    baseResolver,
+    a11y: new AccessibilityManager(accessibility, baseResolver),
+    themeManager,
+    resolvers: new WeakMap()
   };
 
-  // Accessibility toggle utility.
-  instance.withAccessibility = (enabled: boolean): StyleSet<V, R, keyof T & string> => {
-    accessibilityEnabled = enabled;
-    return instance;
-  };
-
-  // Add recipe properties with enhanced functionality.
-  if (recipes) {
-    for (const recipeName in recipes) {
-      if (Object.prototype.hasOwnProperty.call(recipes, recipeName)) {
-        Object.defineProperty(instance, recipeName, {
-          get: () => {
-            const context: TokenResolutionContext = {
-              theme: themeManager.getActiveTheme(),
-              preferences: accessibilityManager.getPreferences()
-            };
-
-            return new RecipeSelector(
-              recipes[recipeName],
-              tokenResolver,
-              accessibilityEnabled ? accessibilityManager : undefined,
-              context
-            );
-          },
-          enumerable: true
-        });
-      }
-    }
-  }
-
-  return instance;
+  return buildStyleSet<V, R, keyof T & string>(core, { theme: undefined, accessibility: true });
 }
 
 /**
- * A helper type to extract the variant props from an enhanced styler instance.
+ * Alias of `VariantProps`, kept for existing imports. Use `VariantProps` in new code.
  */
-export type StylerProps<T> = T extends (props?: infer P) => string
-  ? Omit<P, "class" | "className" | "theme" | "accessibility">
-  : never;
+export type StylerProps<T> = VariantProps<T>;
 
 /**
  * Helper function to extract variant props from a props object
@@ -703,7 +702,7 @@ export type StylerProps<T> = T extends (props?: infer P) => string
  * // otherProps will have everything else
  * ```
  */
-export function extractVariantProps<T extends Record<string, any>, K extends keyof T>(
+export function extractVariantProps<T extends Record<string, unknown>, K extends keyof T & string>(
   props: T,
   variantKeys: readonly K[]
 ): {
@@ -711,13 +710,13 @@ export function extractVariantProps<T extends Record<string, any>, K extends key
   otherProps: Omit<T, K>;
 } {
   const variantProps: Partial<Pick<T, K>> = {};
-  const otherProps: Partial<T> = {};
+  const otherProps: Partial<Record<string, unknown>> = {};
 
-  for (const key in props) {
-    if (variantKeys.includes(key as unknown as K)) {
-      variantProps[key as unknown as K] = props[key as unknown as K];
+  for (const [key, value] of Object.entries(props)) {
+    if (isVariantKey(key, variantKeys)) {
+      variantProps[key] = props[key];
     } else {
-      otherProps[key as unknown as K] = props[key as unknown as K];
+      otherProps[key] = value;
     }
   }
 
@@ -725,4 +724,9 @@ export function extractVariantProps<T extends Record<string, any>, K extends key
     variantProps: variantProps as Pick<T, K>,
     otherProps: otherProps as Omit<T, K>
   };
+}
+
+/** Narrows a string key to one of the variant keys. */
+function isVariantKey<K extends string>(key: string, variantKeys: readonly K[]): key is K {
+  return variantKeys.some((candidate) => candidate === key);
 }

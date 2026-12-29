@@ -2,6 +2,8 @@
 
 This guide covers the implications and best practices for using StyleSets with SvelteKit's Server-Side Rendering (SSR).
 
+> **Per-instance themes:** StyleSets do not read a global active theme. Pass the theme per call (`button({ theme: userTheme })`), or create a themed instance per request (`button.withTheme(userTheme)`). `themeManager.setActiveTheme()` never changes class output. It only sets manager state and, in the browser, CSS variables.
+
 ## Table of Contents
 
 - [Understanding the Issues](#understanding-the-issues)
@@ -18,15 +20,15 @@ SvelteKit renders pages on the server first, then hydrates them on the client. T
 ### 1. **Global State Pollution**
 
 ```typescript
-// ❌ PROBLEM: Global ThemeManager shared across all requests
-export const themeManager = new ThemeManager([light, dark]);
-themeManager.setActiveTheme('dark'); // ⚠️ This affects ALL users!
+// ❌ PROBLEM: Module-level default theme shared across all requests
+export const button = createStyleSet({ /* ... */ themes: { light, dark } });
+export const darkButton = button.withTheme('dark'); // ⚠️ Every user gets dark!
 
-// User A requests page → Gets 'dark' theme
-// User B requests page → Also gets 'dark' theme (wrong!)
+// User A requests page → Gets 'dark' classes
+// User B requests page → Also gets 'dark' classes (wrong!)
 ```
 
-**Why it's a problem**: In SSR, server code is shared across ALL users. Setting a theme globally means User A's preference affects User B's rendering.
+**Why it's a problem**: In SSR, server code is shared across ALL users. A module-level default theme applies to every request. Pick the theme per request instead (see Solution 1).
 
 ### 2. **Document/Window Access**
 
@@ -69,27 +71,32 @@ Without proper SSR handling:
 ### Problem 1: Global ThemeManager in SSR Context
 
 ```typescript
-// ❌ BAD: Don't use global ThemeManager in SSR
+// ❌ BAD: Shared manager state read per request
 // File: src/lib/theme-config.ts
 export const globalThemeManager = new ThemeManager([light, dark]);
 
 // File: +page.server.ts
 import { globalThemeManager } from '$lib/theme-config';
 
-export async function load() {
-  // ⚠️ DANGER: This is shared across all requests!
-  globalThemeManager.setActiveTheme('dark');
+export async function load({ cookies }) {
+  // ⚠️ DANGER: Don't mutate shared manager state per user
+  globalThemeManager.setActiveTheme(cookies.get('theme') || 'light');
 
-  return {
-    theme: globalThemeManager.getActiveTheme()
-  };
+  return { themeId: cookies.get('theme') || 'light' };
 }
 ```
 
-**What happens:**
-- Request 1 (User A wants light) → Sets 'light' globally
-- Request 2 (User B wants dark) → Sets 'dark' globally
-- Request 3 (User A refreshes) → Gets 'dark' (wrong!)
+**What happens:** Shared state written by one request can leak into another. Setting the active theme also does not change class output, so the page still needs the theme passed to each call.
+
+```svelte
+<!-- ✅ GOOD: pass the per-request theme to each call -->
+<script lang="ts">
+  import { button } from '$lib/styles';
+  let { data } = $props();
+</script>
+
+<button class={button({ intent: 'primary', theme: data.themeId })}>Save</button>
+```
 
 ### Problem 2: CSS Variables Not Applied on Server
 
@@ -145,37 +152,34 @@ const theme = {
 
 ### Solution 1: Request-Scoped Theme Management
 
-Create a new ThemeManager for **each request**:
-
-```typescript
-// ❌ BAD: Global instance
-export const themeManager = new ThemeManager([light, dark]);
-
-// ✅ GOOD: Factory function
-export function createThemeManager() {
-  return new ThemeManager([light, dark]);
-}
-```
-
-**Usage in SvelteKit:**
+Read the theme id per request and pass it to the StyleSet. Each request gets its own result:
 
 ```typescript
 // +page.server.ts
-import { createThemeManager } from '$lib/theme-config';
-
 export async function load({ cookies }) {
-  // ✅ New instance per request
-  const themeManager = createThemeManager();
+  // ✅ Request-local value, no shared state
+  const themeId = cookies.get('theme') || 'light';
 
-  // Get user's theme preference
-  const userTheme = cookies.get('theme') || 'light';
-  themeManager.setActiveTheme(userTheme);
-
-  return {
-    theme: themeManager.getActiveTheme()
-  };
+  return { themeId };
 }
 ```
+
+```svelte
+<!-- +page.svelte -->
+<script lang="ts">
+  import { button } from '$lib/styles';
+  let { data } = $props();
+</script>
+
+<!-- Per call -->
+<button class={button({ theme: data.themeId })}>Save</button>
+
+<!-- Or per request, a themed instance -->
+{@const themed = button.withTheme(data.themeId)}
+<button class={themed()}>Save</button>
+```
+
+If you also need the ThemeManager for CSS variables, create it per request with a factory (`createThemeManager()`) and do not treat its active theme as the source of class output.
 
 ### Solution 2: Inline Critical CSS Variables
 
@@ -334,18 +338,13 @@ import { createThemeManager } from '$lib/theme-config';
 import type { LayoutServerLoad } from './$types';
 
 export const load: LayoutServerLoad = async ({ cookies }) => {
-  // ✅ Create request-scoped ThemeManager
-  const themeManager = createThemeManager();
-
-  // Get user's theme preference from cookie
+  // Get user's theme preference from cookie (request-local)
   const userThemeId = cookies.get('theme') || 'light';
-  themeManager.setActiveTheme(userThemeId);
 
-  const currentTheme = themeManager.getActiveTheme();
-
+  // Pass themeId to components, which pass it to each StyleSet call
   return {
-    theme: currentTheme,
-    themeId: userThemeId
+    themeId: userThemeId,
+    theme: createThemeManager().getTheme(userThemeId)
   };
 };
 ```
@@ -380,6 +379,8 @@ class ThemeStore {
     return this.#manager.getActiveTheme();
   }
 
+  // Client only: the manager sets CSS variables. Components must pass
+  // `theme: themeStore.currentThemeId` to StyleSet calls for class output.
   setTheme(themeId: string) {
     this.#manager.setActiveTheme(themeId);
     this.#currentThemeId = themeId;
@@ -552,13 +553,16 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 ## Best Practices
 
-### 1. Always Use Request-Scoped Managers
+### 1. Pass the Theme Per Request
 
 ```typescript
-// ❌ DON'T: Global instance
-export const themeManager = new ThemeManager([light, dark]);
+// ❌ DON'T: Module-level default theme or shared manager state per user
+export const darkButton = button.withTheme('dark');
 
-// ✅ DO: Factory function
+// ✅ DO: Pass the request's theme id to each call (or withTheme per request)
+export const load = async ({ cookies }) => ({ themeId: cookies.get('theme') || 'light' });
+
+// ✅ DO: Factory function for a ThemeManager used for CSS variables
 export function createThemeManager() {
   return new ThemeManager([light, dark]);
 }
@@ -707,16 +711,15 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 ```typescript
 // ❌ Wrong: Global instance
-export const themeManager = new ThemeManager([light, dark]);
+export const button = createStyleSet({ /* ... */ themes: { light, dark } });
 
 export const load = async () => {
-  themeManager.setActiveTheme('dark'); // ⚠️ Affects all users!
+  return { themed: button.withTheme('dark') }; // ⚠️ Module default: all users get dark
 };
 
-// ✅ Correct: Request-scoped instance
-export const load = async () => {
-  const themeManager = createThemeManager(); // ✅ Unique per request
-  themeManager.setActiveTheme('dark');
+// ✅ Correct: theme chosen per request
+export const load = async ({ cookies }) => {
+  return { themeId: cookies.get('theme') || 'light' }; // ✅ Unique per request
 };
 ```
 
@@ -778,19 +781,18 @@ return {
 ### 2. Cache Theme Managers
 
 ```typescript
-// ✅ Cache theme managers per request
-const cache = new Map<string, ThemeManager>();
+// ✅ Cache themed StyleSet instances per theme id (built once, safe to share)
+const cache = new Map<string, ReturnType<typeof button.withTheme>>();
 
 export const load = async ({ cookies }) => {
   const themeId = cookies.get('theme') || 'light';
 
   if (!cache.has(themeId)) {
-    const manager = createThemeManager();
-    manager.setActiveTheme(themeId);
-    cache.set(themeId, manager);
+    cache.set(themeId, button.withTheme(themeId));
   }
 
-  return { theme: cache.get(themeId)!.getActiveTheme() };
+  // Return the id, not the function (functions can't be serialized to the page)
+  return { themeId };
 };
 ```
 
@@ -824,10 +826,9 @@ export const load = async () => {
 // 1. Factory function for ThemeManager
 export function createThemeManager() { ... }
 
-// 2. Request-scoped in server
+// 2. Request-scoped in server: return the id, pass it to each StyleSet call
 export const load = async ({ cookies }) => {
-  const manager = createThemeManager();
-  return { theme: manager.getActiveTheme() };
+  return { themeId: cookies.get('theme') || 'light' };
 };
 
 // 3. Client-side store

@@ -14,28 +14,193 @@ export type VariantDefinition = Record<string | number, ClassValue> | ClassValue
 export type NestedVariantDefinition =
   | ClassValue
   | Record<string | number, ClassValue>
-  | Record<string, NestedVariantDefinition>;
+  // An index signature, not `Record`, so that the alias may refer to itself.
+  | { [key: string]: NestedVariantDefinition };
+
+/* -------------------------------------------------------------------------------------------------
+ * Shared internal helpers. Every variant type below classifies a group through `VariantKind`, so
+ * the nested/leaf rule lives in one place.
+ * ----------------------------------------------------------------------------------------------- */
+
+/**
+ * Map the literal keys `"true"` / `"false"` to `boolean`, leave every other key unchanged.
+ */
+type NormalizeBoolean<T> = T extends "true" | "false" ? boolean : T;
+
+/**
+ * True when `T` is an object value that can be a group member (a plain object, not an array).
+ */
+type IsGroupValue<T> = T extends readonly unknown[] ? false : T extends Record<string, unknown> ? true : false;
+
+/**
+ * True when every value of the (non-empty) record `T` is a group.
+ */
+type AllValuesAreGroups<T> = false extends { [K in keyof T]-?: IsGroupValue<T[K]> }[keyof T]
+  ? false
+  : true;
+
+/**
+ * Nested-variant rule, shared with the runtime `isNestedVariant` in `stylesets.ts`:
+ * - an empty object is NOT nested
+ * - an object is nested only when ALL of its values are groups (objects), none are ClassValue leaves
+ */
+type IsNestedVariant<T> = T extends Record<string, unknown>
+  ? [keyof T] extends [never]
+    ? false
+    : AllValuesAreGroups<T>
+  : false;
+
+/**
+ * True for the `any` type. `any` still reaches these helpers when a StyleSet is typed as
+ * `EnhancedStylerConfig<any, any>`, so each helper maps it to a broad type instead of a guess.
+ */
+type IsAny<X> = 0 extends 1 & X ? true : false;
+
+/**
+ * Discriminant for a variant value:
+ * - `"flag"`: ClassValue leaf (string, array, boolean, ...): truthy switch
+ * - `"options"`: object of named options (leaf dictionary)
+ * - `"nested"`: object of variant groups
+ * - `"any"`: `any`, classified by nothing
+ * - `"invalid"`: not a variant value
+ */
+type VariantKind<X> = IsAny<X> extends true
+  ? "any"
+  : [X] extends [readonly unknown[] | string | number | boolean | null | undefined]
+    ? "flag"
+    : [X] extends [Record<string, unknown>]
+      ? IsNestedVariant<X> extends true
+        ? "nested"
+        : "options"
+      : "invalid";
+
+/* -------------------------------------------------------------------------------------------------
+ * Public variant types
+ * ----------------------------------------------------------------------------------------------- */
+
+/**
+ * Selection value for a single variant group (used by `VariantSelection`).
+ */
+type SelectionOf<X> = VariantKind<X> extends "nested"
+  ? VariantSelection<X>
+  : VariantKind<X> extends "options"
+    ? NormalizeBoolean<keyof X> | null
+    : VariantKind<X> extends "flag"
+      ? boolean | null
+      : VariantKind<X> extends "any"
+        ? boolean | PropertyKey | null
+        : never;
 
 /**
  * Variant selection type helper. Supports both object-style variants (with named options) and
  * string-style variants (truthy flags), as well as nested variants.
  */
-export type VariantSelection<V> =
-  V extends Record<string, any>
-    ? {
-        [K in keyof V]?: V[K] extends any[]
-          ? boolean | null
-          : V[K] extends Record<string, any>
-            ? IsNestedVariant<V[K]> extends true
-              ? VariantSelection<V[K]>
-              : V[K] extends Record<string | number, ClassValue>
-                ? NormalizeBoolean<keyof V[K]> | null
-                : never
-            : V[K] extends ClassValue
-              ? boolean | null
-              : never;
-      }
-    : never;
+export type VariantSelection<V> = V extends Record<string, unknown>
+  ? { [K in keyof V]?: SelectionOf<V[K]> }
+  : never;
+
+/**
+ * Selection value for a single variant group (used by `VariantSelectionObject`).
+ */
+type SelectionObjectOf<X> = VariantKind<X> extends "nested"
+  ? VariantSelectionObject<X>
+  : VariantKind<X> extends "options"
+    ? NormalizeBoolean<keyof X>
+    : VariantKind<X> extends "flag"
+      ? boolean
+      : VariantKind<X> extends "any"
+        ? boolean | PropertyKey
+        : never;
+
+/**
+ * Helper type to create variant selection objects that allow selecting specific values
+ *
+ * @example
+ * ```typescript
+ * // For nested variants:
+ * const obj: VariantSelectionObject<{ heading: { colors: {...}, spacing: {...} } }> = {
+ *   heading: { colors: "muted" }
+ * }
+ * ```
+ */
+export type VariantSelectionObject<V> = V extends Record<string, unknown>
+  ? { [K in keyof V]?: SelectionObjectOf<V[K]> }
+  : never;
+
+/**
+ * Callable selector for a single variant group (used by `VariantSelector`).
+ */
+type SelectorOf<T> = VariantKind<T> extends "nested"
+  ? { [K in keyof T]: SelectorOf<T[K]> }
+  : VariantKind<T> extends "options"
+    ? (value: NormalizeBoolean<keyof T>) => string
+    : VariantKind<T> extends "flag"
+      ? (value?: boolean) => string
+      : VariantKind<T> extends "any"
+        ? (value?: boolean | PropertyKey) => string
+        : never;
+
+/**
+ * Convert a variant definition to a selector function signature
+ *
+ * For object-style variants (with named options): { primary: '...', secondary: '...' } => (value:
+ * 'primary' | 'secondary') => string
+ *
+ * For string-style variants (truthy flags): 'ring-2 ring-blue-500' => (value?: boolean) => string
+ *
+ * For nested variants: { colors: {...}, spacing: {...} } => { colors: VariantSelector<...>, spacing: VariantSelector<...> }
+ */
+export type VariantSelector<T> = T extends unknown ? SelectorOf<T> : never;
+
+/**
+ * Map all variants to selector functions
+ *
+ * @example
+ *
+ * ```typescript
+ * const button = createStyleSet({
+ *   variants: {
+ *     intent: { primary: '...', secondary: '...' },
+ *     size: { sm: '...', md: '...', lg: '...' },
+ *     focus: 'ring-2 ring-blue-500'
+ *   }
+ * });
+ *
+ * // button.variants.intent('primary') => '...'
+ * // button.variants.size('md') => '...'
+ * // button.variants.focus(true) => 'ring-2 ring-blue-500'
+ * // button.variants.focus(false) => ''
+ *
+ * // String selectors:
+ * // button.variants.select('intent.primary', 'size.md', 'focus') => combined classes
+ *
+ * // Object selectors:
+ * // button.variants.select({ intent: 'primary', size: 'md' }) => combined classes
+ *
+ * // Mixed selectors:
+ * // button.variants.select({ intent: 'primary' }, 'size.md', 'focus') => combined classes
+ * ```
+ */
+export type VariantSelectors<V> = V extends Record<string, unknown>
+  ? {
+      [K in keyof V]: VariantSelector<V[K]>;
+    } & {
+      select: (...selectors: (string | VariantSelectionObject<V>)[]) => string;
+    }
+  : {};
+
+/**
+ * Value type for a single variant group (used by `VariantProps`).
+ */
+type VariantValueOf<X> = VariantKind<X> extends "flag"
+  ? boolean | null | undefined
+  : VariantKind<X> extends "nested"
+    ? { [K in keyof X]?: VariantValueOf<X[K]> }
+    : VariantKind<X> extends "options"
+      ? NormalizeBoolean<keyof X> | null | undefined
+      : VariantKind<X> extends "any"
+        ? boolean | PropertyKey | null | undefined
+        : never;
 
 /**
  * Extract variant props from styler config or instance
@@ -64,80 +229,24 @@ export type VariantSelection<V> =
  * type ButtonVariants = VariantProps<typeof button>;
  * ```
  */
-type NormalizeBoolean<T> = T extends "true" | "false" ? boolean : T;
-
-// type VariantValue<V> = V extends string
-//   ? boolean | null
-//   : V extends any[]
-//     ? boolean | null
-//     : V extends Record<string | number, any>
-//       ? keyof V | null
-//       : never;
-
-// export type VariantProps<T> = T extends { variants?: infer V }
-//   ? V extends Record<string, any>
-//     ? {
-//         [K in keyof V]?: VariantValue<V[K]>;
-//       }
-//     : {}
-//   : T extends (props?: infer P) => string
-//     ? Omit<P, "class" | "className" | "theme" | "accessibility">
-//     : never;
-// Fixed VariantValue to handle all variant types properly, including nested
-type VariantValue<V> = V extends string
-  ? boolean | null | undefined
-  : V extends any[]
-    ? boolean | null | undefined
-    : V extends Record<string, any>
-      ? IsNestedVariant<V> extends true
-        ? { [K in keyof V]?: VariantValue<V[K]> }
-        : V extends Record<string | number, ClassValue>
-          ? keyof V | null | undefined
-          : never
-      : never;
-
-/**
- * Check if a type is a primitive ClassValue (string, number, boolean, array, null, undefined)
- * but NOT a Record (object)
- */
-type IsPrimitiveClassValue<T> =
-  T extends string ? true
-  : T extends number ? true
-  : T extends boolean ? true
-  : T extends any[] ? true
-  : T extends null ? true
-  : T extends undefined ? true
-  : false;
-
-/**
- * Helper type to detect if a variant definition is nested (contains other variant groups)
- * A nested variant has all values as objects (not ClassValue primitives)
- *
- * Returns true if ALL values are Records (objects), false if ANY value is a primitive
- */
-type IsNestedVariant<T> = T extends Record<string, any>
-  ? {
-      [K in keyof T]: IsPrimitiveClassValue<T[K]> extends true
-        ? false
-        : T[K] extends Record<string, any>
-          ? true
-          : false;
-    }[keyof T] extends infer U
-    ? false extends U
-      ? false  // At least one value is a primitive, so not fully nested
-      : true   // All values are Records, so it's nested
-    : false
-  : false;
-
-export type VariantProps<T> = T extends (props?: infer P, ...rest: any[]) => string
+export type VariantProps<T> = T extends (props?: infer P, ...rest: never[]) => string
   ? Omit<P, "class" | "className" | "theme" | "accessibility">
   : T extends { variants?: infer V }
-    ? V extends Record<string, any>
-      ? {
-          [K in keyof V]?: VariantValue<V[K]>;
-        }
+    ? V extends Record<string, unknown>
+      ? { [K in keyof V]?: VariantValueOf<V[K]> }
       : {}
     : never;
+
+/**
+ * Variant config of a StyleSet type, read from the type-only `__variants` phantom. Config types
+ * such as `typeof button` have no runtime `variants` object of this shape, so the phantom is the
+ * only source.
+ */
+type VariantsOf<T> = T extends { __variants?: infer V } ? V : never;
+
+/** Option names of one variant group: the keys of an object group, never for a flag. */
+type OptionKeysOf<G> = G extends Record<string, unknown> ? keyof G : never;
+
 /**
  * Infer variant keys from a StyleSet config
  *
@@ -155,12 +264,8 @@ export type VariantProps<T> = T extends (props?: infer P, ...rest: any[]) => str
  * // Result: 'primary' | 'secondary'
  * ```
  */
-export type InferVariantKeys<T, K extends string> = T extends { variants?: infer V }
-  ? V extends Record<string, Record<string, ClassValue>>
-    ? K extends keyof V
-      ? keyof V[K]
-      : never
-    : never
+export type InferVariantKeys<T, K extends string> = K extends keyof VariantsOf<T>
+  ? OptionKeysOf<VariantsOf<T>[K]>
   : never;
 
 /**
@@ -180,8 +285,8 @@ export type InferVariantKeys<T, K extends string> = T extends { variants?: infer
  * // Result: 'intent' | 'size'
  * ```
  */
-export type InferVariantNames<T> = T extends { variants?: infer V }
-  ? V extends Record<string, Record<string, ClassValue>>
+export type InferVariantNames<T> = VariantsOf<T> extends infer V
+  ? V extends Record<string, unknown>
     ? keyof V
     : never
   : never;
@@ -238,86 +343,3 @@ export type ExtractVariantProps<TProps, TStyleSet> = Pick<
  * ```
  */
 export type ExtractNonVariantProps<TProps, TStyleSet> = Omit<TProps, keyof VariantProps<TStyleSet>>;
-
-/**
- * Convert a variant definition to a selector function signature
- *
- * For object-style variants (with named options): { primary: '...', secondary: '...' } => (value:
- * 'primary' | 'secondary') => string
- *
- * For string-style variants (truthy flags): 'ring-2 ring-blue-500' => (value?: boolean) => string
- *
- * For nested variants: { colors: {...}, spacing: {...} } => { colors: VariantSelector<...>, spacing: VariantSelector<...> }
- */
-export type VariantSelector<T> = T extends Record<string, any>
-  ? IsNestedVariant<T> extends true
-    ? { [K in keyof T]: VariantSelector<T[K]> }
-    : T extends Record<string | number, ClassValue>
-      ? (value: NormalizeBoolean<keyof T>) => string
-      : never
-  : T extends ClassValue
-    ? (value?: boolean) => string
-    : never;
-
-/**
- * Helper type to create variant selection objects that allow selecting specific values
- *
- * @example
- * ```typescript
- * // For nested variants:
- * const obj: VariantSelectionObject<{ heading: { colors: {...}, spacing: {...} } }> = {
- *   heading: { colors: "muted" }
- * }
- * ```
- */
-export type VariantSelectionObject<V> = V extends Record<string, any>
-  ? {
-      [K in keyof V]?: V[K] extends Record<string | number, any>
-        ? IsNestedVariant<V[K]> extends true
-          ? VariantSelectionObject<V[K]>
-          : V[K] extends Record<string | number, ClassValue>
-            ? NormalizeBoolean<keyof V[K]>
-            : never
-        : V[K] extends ClassValue
-          ? boolean
-          : never;
-    }
-  : never;
-
-/**
- * Map all variants to selector functions
- *
- * @example
- *
- * ```typescript
- * const button = createStyleSet({
- *   variants: {
- *     intent: { primary: '...', secondary: '...' },
- *     size: { sm: '...', md: '...', lg: '...' },
- *     focus: 'ring-2 ring-blue-500'
- *   }
- * });
- *
- * // button.variants.intent('primary') => '...'
- * // button.variants.size('md') => '...'
- * // button.variants.focus(true) => 'ring-2 ring-blue-500'
- * // button.variants.focus(false) => ''
- *
- * // String selectors:
- * // button.variants.select('intent.primary', 'size.md', 'focus') => combined classes
- *
- * // Object selectors:
- * // button.variants.select({ intent: 'primary', size: 'md' }) => combined classes
- *
- * // Mixed selectors:
- * // button.variants.select({ intent: 'primary' }, 'size.md', 'focus') => combined classes
- * ```
- */
-export type VariantSelectors<V> =
-  V extends Record<string, any>
-    ? {
-        [K in keyof V]: VariantSelector<V[K]>;
-      } & {
-        select: (...selectors: (string | VariantSelectionObject<V>)[]) => string;
-      }
-    : {};

@@ -1,3 +1,5 @@
+import type { VariantProps } from "../src/types";
+
 /**
  * Example showing proper usage of VariantProps with Svelte 5 components
  *

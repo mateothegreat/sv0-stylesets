@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { render } from "vitest-browser-svelte";
 import Basic from "../demo/src/routes/basic.svelte";
 import { createStyleSet } from "./stylesets";
-import type { EnhancedStylerConfig } from "./types/themes";
+import type { EnhancedStylerConfig } from "./types/config";
 
 declare module "@vitest/browser/context" {
   interface LocatorSelectors {

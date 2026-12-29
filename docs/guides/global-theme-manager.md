@@ -1,6 +1,8 @@
 # Global ThemeManager Pattern
 
-This guide explains how to use a single, global `ThemeManager` instance across multiple StyleSets to avoid redundancy and maintain centralized theme control.
+This guide explains how to share one `ThemeManager` instance across multiple StyleSets to avoid redundant theme registration.
+
+> **Note:** Sharing a manager shares theme *definitions*. It does not share an active theme. A StyleSet call uses the theme passed in its `theme` prop, or the instance's default from `withTheme(id)`. `setActiveTheme()` does not change class output.
 
 ## The Problem
 
@@ -43,8 +45,6 @@ export const globalThemeManager = new ThemeManager([
   brandTheme
 ]);
 
-// Set initial theme
-globalThemeManager.setActiveTheme('light');
 ```
 
 ### Step 2: Share ThemeManager Across StyleSets
@@ -93,22 +93,21 @@ import { globalThemeManager } from './theme-config';
 import { button } from './components/button';
 import { card } from './components/card';
 
-// Get current theme
-const currentTheme = globalThemeManager.getActiveTheme();
+// Keep the theme id in your own state and pass it per call
+let themeId = 'dark';
 
-// Use with components
 const buttonClass = button({
   intent: 'primary',
-  theme: currentTheme?.id
+  theme: themeId
 });
 
 const cardClass = card({
   variant: 'secondary',
-  theme: currentTheme?.id
+  theme: themeId
 });
 
-// Switch theme globally - affects ALL stylesets
-globalThemeManager.setActiveTheme('dark');
+// Or bind a default theme to an instance
+const darkButton = button.withTheme('dark');
 ```
 
 ## Comparison: Old vs New Pattern
@@ -174,11 +173,10 @@ const card = createStyleSet({
   import { card } from './components/card';
 
   // Reactive state for current theme
-  let currentThemeId = $state(globalThemeManager.getActiveTheme()?.id || 'light');
+  let currentThemeId = $state('light');
 
   // Theme switching function
   function switchTheme(themeId: string) {
-    globalThemeManager.setActiveTheme(themeId);
     currentThemeId = themeId;
 
     // Apply to document for CSS variables
@@ -202,7 +200,7 @@ const card = createStyleSet({
     {/each}
   </select>
 
-  <!-- Components automatically use current theme -->
+  <!-- Each call receives the theme explicitly -->
   <button class={button({ intent: 'primary', theme: currentThemeId })}>
     Click Me
   </button>
@@ -222,14 +220,13 @@ For even cleaner integration, create a theme context:
 import { globalThemeManager } from './theme-config';
 
 class ThemeContext {
-  #themeId = $state(globalThemeManager.getActiveTheme()?.id || 'light');
+  #themeId = $state('light');
 
   get currentThemeId() {
     return this.#themeId;
   }
 
   setTheme(themeId: string) {
-    globalThemeManager.setActiveTheme(themeId);
     this.#themeId = themeId;
 
     if (typeof document !== 'undefined') {
@@ -280,7 +277,7 @@ export const themeContext = new ThemeContext();
 ✅ You want centralized theme control
 ✅ You want to avoid theme duplication
 ✅ You're building a design system or component library
-✅ You need runtime theme switching across the entire app
+✅ You need runtime theme switching (pass the chosen `theme` to each call)
 
 ### Use Local Themes When:
 
@@ -322,7 +319,7 @@ export const button = createStyleSet({
 **Benefits of migration:**
 - Remove ~10-20 lines of duplicated theme registration per StyleSet
 - Single source of truth for theme management
-- Easier to add/remove themes (update once, affects all StyleSets)
+- Easier to add/remove themes (register once, usable by all StyleSets)
 - Better performance (shared ThemeManager instance)
 
 ## Complete Working Example
@@ -360,7 +357,6 @@ export const darkTheme: ThemeConfig = {
 };
 
 export const globalThemeManager = new ThemeManager([lightTheme, darkTheme]);
-globalThemeManager.setActiveTheme('light');
 
 // ============================================================================
 // 2. Button Component (components/button.ts)
@@ -409,10 +405,11 @@ export const card = createStyleSet({
 //   import { card } from './components/card';
 //
 //   let theme = $state('light');
+//   // Recipes take the theme from the instance, not a call prop
+//   const themed = $derived(card.withTheme(theme));
 //
 //   function toggleTheme() {
 //     theme = theme === 'light' ? 'dark' : 'light';
-//     globalThemeManager.setActiveTheme(theme);
 //   }
 // </script>
 //
@@ -424,23 +421,23 @@ export const card = createStyleSet({
 //     Toggle Theme
 //   </button>
 //
-//   <div class={card.container.with(card.select('title', 'body'), { theme })}>
+//   <div class={themed.container.with(themed.select('title', 'body'))}>
 //     <h2>Card Title</h2>
-//     <p>Card content adapts to theme automatically!</p>
+//     <p>Card content uses the theme passed in `theme`.</p>
 //   </div>
 // </div>
 ```
 
 ## Summary
 
-**Key Takeaway**: Use the `themeManager` option in `createStyleSet` to share a single `ThemeManager` instance across all your StyleSets. This eliminates theme duplication and provides centralized theme management.
+**Key Takeaway**: Use the `themeManager` option in `createStyleSet` to share a single `ThemeManager` instance across your StyleSets. This removes duplicate theme registration. Choose the theme per call with `theme`, or per instance with `withTheme(id)`.
 
 **Before**: Each StyleSet needed `themes: { light, dark }` configuration
 **After**: Each StyleSet uses `themeManager: globalThemeManager`
 
 **Benefits**:
 - 🎯 Single source of truth
-- 🔄 Centralized theme switching
+- 🔄 One place to register and look up themes
 - 📉 Less code duplication
 - ⚡ Better performance
 - 🛠️ Easier maintenance

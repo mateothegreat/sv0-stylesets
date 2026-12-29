@@ -22,18 +22,10 @@ export default defineConfig({
           name: "dom",
           environment: "happy-dom",
           include: ["src/**/*.{svelte.test,test}.ts"],
+          // Browser mode needs a provider and an installed browser. Disabled so the
+          // config loads; dom tests run under happy-dom.
           browser: {
-            enabled: true,
-            // headless: true,
-            instances: [
-              {
-                browser: "chrome",
-                viewport: {
-                  width: 1920,
-                  height: 1080
-                }
-              }
-            ]
+            enabled: false
           },
           printConsoleTrace: true,
           css: true,
@@ -46,7 +38,6 @@ export default defineConfig({
       }
     ],
     coverage: {
-      all: true,
       reporter: ["json"],
       provider: "v8",
       include: ["src"],

@@ -251,6 +251,18 @@ const customTheme = composeTheme(
 
 ## Theme Management
 
+### Per-Instance Themes
+
+A StyleSet does not read a global active theme. Calls without a `theme` prop use the instance's default theme (set with `withTheme(id)`), or no theme if there is none. `themeManager.setActiveTheme(...)` changes only the manager's own state (and CSS variables in the browser). It does not change recipe, `select()`, or variant output.
+
+```typescript
+const button = createStyleSet({ /* ... */ themes: { dark: darkOverrides } });
+
+button({ intent: 'primary', theme: 'dark' }); // per call
+const darkButton = button.withTheme('dark'); // per instance
+darkButton({ intent: 'primary' });           // uses 'dark'
+```
+
 ### ThemeManager
 
 Use `ThemeManager` to handle multiple themes:
@@ -264,7 +276,7 @@ const themeManager = new ThemeManager([
   brandTheme,
 ]);
 
-// Set active theme
+// Set the manager's active theme (ThemeManager API; does not change StyleSet output)
 themeManager.setActiveTheme('dark');
 
 // Get current theme
@@ -375,7 +387,7 @@ if (typeof window !== 'undefined') {
   window.matchMedia('(prefers-color-scheme: dark)')
     .addEventListener('change', (e) => {
       const newTheme = e.matches ? 'dark' : 'light';
-      themeManager.setActiveTheme(newTheme);
+      themeManager.setActiveTheme(newTheme); // manager state only; pass `theme: newTheme` to StyleSet calls
     });
 }
 ```
@@ -395,7 +407,7 @@ function loadTheme(): string {
 
 // On app initialization
 const savedTheme = loadTheme();
-themeManager.setActiveTheme(savedTheme);
+themeManager.setActiveTheme(savedTheme); // manager state only; pass `theme: savedTheme` to StyleSet calls
 ```
 
 ## CSS Variables Integration

@@ -8,5 +8,7 @@
     "module": "esnext",
     "moduleResolution": "bundler",
     "target": "es2022"
-  }
+  },
+  "include": ["src"],
+  "exclude": ["demo", "node_modules", "examples", "docs", "eslint.config.ts"]
 }

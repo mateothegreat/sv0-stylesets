@@ -2,40 +2,61 @@ import { TokenResolver } from "./tokens";
 import type { ThemeConfig, TokenResolutionContext } from "./types";
 
 /**
- * Deep merge utility for combining objects
+ * Narrows a value to a plain (non-null, non-array) object record
  */
-function deepMerge<T extends Record<string, any>>(target: T, source: Partial<T>): T {
-  const result = { ...target };
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-  for (const key in source) {
-    if (source[key] && typeof source[key] === "object" && !Array.isArray(source[key])) {
-      result[key] = deepMerge((result[key] || {}) as any, source[key] as any);
-    } else if (source[key] !== undefined) {
-      result[key] = source[key] as any;
+/**
+ * Narrows a theme to one that has truthy `id` and `name`
+ */
+function hasIdAndName(theme: ThemeConfig | Partial<ThemeConfig>): theme is ThemeConfig {
+  return Boolean(theme.id && theme.name);
+}
+
+/**
+ * Deep merge utility for combining objects.
+ * Nested plain objects merge recursively; other defined values overwrite; `undefined` is skipped.
+ */
+function deepMerge<T extends object>(target: T, source: Partial<T>): T {
+  const targetEntries: [string, unknown][] = Object.entries(target);
+  const result: Record<string, unknown> = Object.fromEntries(targetEntries);
+
+  const sourceEntries: [string, unknown][] = Object.entries(source);
+  for (const [key, value] of sourceEntries) {
+    if (value === undefined) {
+      continue;
+    }
+    if (isPlainObject(value)) {
+      const current = result[key];
+      result[key] = deepMerge(isPlainObject(current) ? current : {}, value);
+    } else {
+      result[key] = value;
     }
   }
 
-  return result;
+  return result as T;
 }
 
 /**
  * Compose multiple themes into a single theme configuration
  */
-export function composeTheme(...themes: (ThemeConfig | Partial<ThemeConfig>)[]): ThemeConfig {
-  if (themes.length === 0) {
+export function composeTheme(
+  ...themes: readonly (ThemeConfig | Partial<ThemeConfig>)[]
+): ThemeConfig {
+  const [baseTheme, ...overrides] = themes;
+  if (baseTheme === undefined) {
     throw new Error("At least one theme must be provided to composeTheme");
   }
-
-  const baseTheme = themes[0] as ThemeConfig;
-  if (!baseTheme.id || !baseTheme.name) {
+  if (!hasIdAndName(baseTheme)) {
     throw new Error("Base theme must have id and name properties");
   }
 
-  let composed = { ...baseTheme };
+  let composed: ThemeConfig = { ...baseTheme };
 
   // Merge each subsequent theme
-  for (let i = 1; i < themes.length; i++) {
-    const theme = themes[i];
+  for (const theme of overrides) {
     composed = deepMerge(composed, theme);
   }
 
@@ -71,7 +92,7 @@ export class ThemeManager {
   private tokenResolver = new TokenResolver();
   private context: TokenResolutionContext = {};
 
-  constructor(themes: ThemeConfig[] = []) {
+  constructor(themes: readonly ThemeConfig[] = []) {
     themes.forEach((theme) => this.registerTheme(theme));
   }
 
@@ -106,10 +127,20 @@ export class ThemeManager {
   }
 
   /**
-   * Set the active theme
+   * Set the active theme.
+   * Passing `undefined` or an empty id clears the active theme (returns `true`).
+   * Returns `false` and leaves state unchanged when the id is not registered.
    */
   setActiveTheme(themeId?: string): boolean {
-    const theme = themeId ? this.themes.get(themeId) : undefined;
+    if (!themeId) {
+      this.activeTheme = undefined;
+      const rest: TokenResolutionContext = { ...this.context };
+      delete rest.theme;
+      this.context = rest;
+      return true;
+    }
+
+    const theme = this.themes.get(themeId);
     if (!theme) {
       return false;
     }
@@ -172,7 +203,9 @@ export class ThemeManager {
    * Compose multiple themes and register the result
    */
   composeAndRegister(newId: string, newName: string, ...themeIds: string[]): ThemeConfig | null {
-    const themes = themeIds.map((id) => this.themes.get(id)).filter(Boolean) as ThemeConfig[];
+    const themes = themeIds
+      .map((id) => this.themes.get(id))
+      .filter((theme): theme is ThemeConfig => theme !== undefined);
 
     if (themes.length === 0) {
       return null;

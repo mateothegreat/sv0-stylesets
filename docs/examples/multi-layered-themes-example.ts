@@ -916,7 +916,7 @@ const themeManager = new ThemeManager([
   techProductPersonalizedTheme,
 ]);
 
-// Set initial theme
+// Default ThemeManager theme (ThemeManager API only). StyleSet output needs a `theme` prop or `withTheme(id)`.
 themeManager.setActiveTheme('foundation');
 
 /**

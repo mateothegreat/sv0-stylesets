@@ -13,14 +13,13 @@
 import {
   composeTheme,
   createAccessibilityConfig,
-  createEnhancedStyleSet,
   createStyleSet,
   createThemeVariant,
   defaultThemes,
   registerTokens,
   resolveToken,
   ThemeManager
-} from "./index";
+} from "../src/index";
 
 // =============================================================================
 // 1. BASIC USAGE (Backward Compatible)
@@ -57,7 +56,7 @@ console.log("Secondary large button:", button({ intent: "secondary", size: "lg" 
 
 console.log("\n=== ENHANCED USAGE WITH TOKENS ===");
 
-const enhancedButton = createEnhancedStyleSet({
+const enhancedButton = createStyleSet({
   base: "inline-flex items-center justify-center rounded-md font-medium transition-colors",
   variants: {
     intent: {
@@ -167,7 +166,7 @@ console.log("Replace tokens:", resolver.replaceTokens("bg-{color.primary} text-{
 
 console.log("\n=== ACCESSIBILITY FEATURES ===");
 
-const accessibleComponent = createEnhancedStyleSet({
+const accessibleComponent = createStyleSet({
   base: "component-base",
   variants: {
     interactive: {
@@ -213,7 +212,7 @@ console.log(
 
 console.log("\n=== RECIPES AND COMPOSITION ===");
 
-const layout = createEnhancedStyleSet({
+const layout = createStyleSet({
   recipes: {
     container: "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8",
     card: "bg-white rounded-lg shadow-md border border-gray-200",

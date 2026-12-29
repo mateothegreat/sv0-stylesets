@@ -4,6 +4,110 @@ import { twMerge } from "tailwind-merge";
 import type { TokenResolver } from "./tokens";
 import type { AccessibilityConfig, TokenResolutionContext } from "./types";
 
+/** Compiled rewrite table: exact class name -> replacement class string. */
+type ClassRewriteTable = ReadonlyMap<string, string>;
+
+/**
+ * Compiled rewrite tables keyed by the source config object. Built once per
+ * object instead of on every `enhance()` call. Replacing the object (via
+ * `updateConfig`) yields a new table automatically; mutating the same object
+ * in place is not picked up.
+ */
+const rewriteTableCache = new WeakMap<object, ClassRewriteTable>();
+
+/**
+ * Interactive base class names, matched as whole hyphen-separated segments
+ * (`btn-primary` and `input-group` match; `unlink` does not).
+ *
+ * `select` is deliberately NOT a segment keyword: Tailwind's `select-none`,
+ * `select-text`, `select-all` control text selection and are not interactive.
+ * It is matched only as the whole base token `select` (see INTERACTIVE_CLASSES).
+ */
+const INTERACTIVE_SEGMENTS: ReadonlySet<string> = new Set([
+  "button",
+  "btn",
+  "link",
+  "input",
+  "textarea",
+  "checkbox",
+  "radio",
+  "switch",
+  "toggle",
+  "clickable"
+]);
+
+/**
+ * Interactive utility classes matched as exact base tokens. `select` matches
+ * only the bare token; `select-x` (including `select-none`) does not.
+ */
+const INTERACTIVE_CLASSES: ReadonlySet<string> = new Set(["cursor-pointer", "select"]);
+
+/** Variant segments that mark a class as hover/active-state styling. */
+const INTERACTIVE_VARIANT_PATTERN = /(^|-)(hover|active)$/;
+
+/** Non-whitespace runs, used to visit each class token. */
+const CLASS_TOKEN_PATTERN = /\S+/g;
+
+/** Whitespace separators between class tokens. */
+const WHITESPACE_PATTERN = /\s+/;
+
+/** Build (or fetch cached) exact-match rewrite table for a config map. */
+function getRewriteTable(source: Record<string, ClassValue>): ClassRewriteTable {
+  const cached = rewriteTableCache.get(source);
+  if (cached) {
+    return cached;
+  }
+
+  const table = new Map<string, string>();
+  for (const [original, replacement] of Object.entries(source)) {
+    table.set(original, twMerge(clsx(replacement)));
+  }
+  rewriteTableCache.set(source, table);
+  return table;
+}
+
+/**
+ * Rewrite whole class tokens in one pass. A token matches when its base name
+ * (after the last variant `:`) equals a key exactly, so `hover:animate-spin`
+ * becomes `hover:animate-none` and `unanimate-spin` is left alone. Whitespace
+ * between tokens is preserved.
+ *
+ * The original variant prefix (e.g. `hover:` or `dark:hover:`) is applied to
+ * EVERY class in a multi-class replacement, so `hover:text-gray-400` with
+ * `"text-gray-900 dark:text-white"` becomes `hover:text-gray-900 hover:dark:text-white`.
+ * Empty pieces from the replacement are dropped.
+ */
+function rewriteClassTokens(classes: string, table: ClassRewriteTable): string {
+  return classes.replace(CLASS_TOKEN_PATTERN, (token) => {
+    const colon = token.lastIndexOf(":");
+    const base = colon === -1 ? token : token.slice(colon + 1);
+    const replacement = table.get(base);
+    if (replacement === undefined) {
+      return token;
+    }
+    const prefix = colon === -1 ? "" : token.slice(0, colon + 1);
+    return replacement
+      .split(WHITESPACE_PATTERN)
+      .filter((part) => part !== "")
+      .map((part) => prefix + part)
+      .join(" ");
+  });
+}
+
+/** True when a single class token is interactive. */
+function isInteractiveToken(token: string): boolean {
+  const segments = token.split(":");
+  const base = segments[segments.length - 1] ?? "";
+
+  if (segments.slice(0, -1).some((variant) => INTERACTIVE_VARIANT_PATTERN.test(variant))) {
+    return true;
+  }
+  if (INTERACTIVE_CLASSES.has(base)) {
+    return true;
+  }
+  return base.split("-").some((segment) => INTERACTIVE_SEGMENTS.has(segment));
+}
+
 /**
  * Accessibility enhancement utilities
  */
@@ -80,7 +184,8 @@ export class AccessibilityManager {
     const { default: defaultRing, variants } = this.config.focusRing;
 
     let ringClasses: string;
-    if (variant && variants?.[variant]) {
+    // Own-property check: a variant like "constructor" must not hit Object.prototype.
+    if (variant && variants && Object.hasOwn(variants, variant)) {
       ringClasses = twMerge(clsx(variants[variant]));
     } else {
       ringClasses = twMerge(clsx(defaultRing)) || "";
@@ -178,16 +283,9 @@ export class AccessibilityManager {
       return classes;
     }
 
-    let result = classes;
-    const { replace } = this.config.reducedMotion;
-
     // Replace animation classes with reduced motion alternatives
-    Object.entries(replace).forEach(([original, replacement]) => {
-      const regex = new RegExp(`\\b${original}\\b`, "g");
-      result = result.replace(regex, twMerge(clsx(replacement)));
-    });
-
-    return result;
+    const table = getRewriteTable(this.config.reducedMotion.replace);
+    return rewriteClassTokens(classes, table);
   }
 
   private applyHighContrast(classes: string): string {
@@ -195,37 +293,15 @@ export class AccessibilityManager {
       return classes;
     }
 
-    let result = classes;
-    const { colorMap } = this.config.highContrast;
-
     // Apply high contrast color mappings
-    Object.entries(colorMap).forEach(([original, replacement]) => {
-      const regex = new RegExp(`\\b${original}\\b`, "g");
-      result = result.replace(regex, twMerge(clsx(replacement)));
-    });
-
-    return result;
+    const table = getRewriteTable(this.config.highContrast.colorMap);
+    return rewriteClassTokens(classes, table);
   }
 
   private isInteractiveClass(classes: string): boolean {
-    const interactiveKeywords = [
-      "button",
-      "btn",
-      "link",
-      "input",
-      "select",
-      "textarea",
-      "checkbox",
-      "radio",
-      "switch",
-      "toggle",
-      "clickable",
-      "hover:",
-      "active:",
-      "cursor-pointer"
-    ];
-
-    return interactiveKeywords.some((keyword) => classes.includes(keyword));
+    return classes
+      .split(WHITESPACE_PATTERN)
+      .some((token) => token !== "" && isInteractiveToken(token));
   }
 }
 
@@ -305,8 +381,9 @@ export function createAccessibilityConfig(options: {
 
   return {
     focusRing: {
+      // Own-property check so names like "constructor" are treated as raw classes.
       default:
-        typeof focusRing === "string" && focusRing in focusRingPresets
+        typeof focusRing === "string" && Object.hasOwn(focusRingPresets, focusRing)
           ? focusRingPresets[focusRing as keyof typeof focusRingPresets]
           : (focusRing as ClassValue),
       auto: true,

@@ -1,4 +1,4 @@
-import { createStyleSet } from "./stylesets";
+import { createStyleSet } from "../src/stylesets";
 
 // Example usage of the new variants.select() functionality
 export const styleSet = createStyleSet({

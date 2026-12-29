@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+
+// Flag props are typed boolean. These calls pass non-boolean values on purpose to test
+// runtime truthiness, so the cast is confined to this helper.
+const truthy = (value: unknown): boolean => value as boolean;
 import { createStyleSet } from "./stylesets";
 
 describe("User Button Configuration - Debug", () => {
@@ -77,7 +81,7 @@ describe("User Button Configuration - Debug", () => {
   });
 
   it("should apply focus classes when focus is 1", () => {
-    const result = styleSet({ focus: 1 });
+    const result = styleSet({ focus: truthy(1) });
     console.log("Result with focus:1:", result);
     console.log("Length:", result.length);
 
@@ -91,7 +95,7 @@ describe("User Button Configuration - Debug", () => {
       intent: "default",
       size: "default",
       effect: "press",
-      focus: 1
+      focus: truthy(1)
     });
 
     console.log("Full result:", result);
@@ -117,7 +121,7 @@ describe("User Button Configuration - Debug", () => {
   });
 
   it("should not apply focus classes when focus is 0", () => {
-    const result = styleSet({ focus: 0 });
+    const result = styleSet({ focus: truthy(0) });
     console.log("Result with focus:0:", result);
 
     expect(result).not.toContain("focus:ring-2");
@@ -129,7 +133,7 @@ describe("User Button Configuration - Debug", () => {
         intent: "default",
         size: "default",
         effect: "press",
-        focus: 1
+        focus: truthy(1)
       },
       "custom-class"
     );

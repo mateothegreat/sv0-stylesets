@@ -1,4 +1,4 @@
-import { createStyleSet } from "./stylesets";
+import { createStyleSet } from "../src/stylesets";
 
 // Example demonstrating the new object selector functionality
 const groupStyleSet = createStyleSet({

@@ -46,15 +46,17 @@ const validPropsUndefined: GroupVariants = {
 };
 
 // These should cause type errors
-// @ts-expect-error - boolean should not be allowed
 const invalidBooleanProps: GroupVariants = {
+  // @ts-expect-error - boolean should not be allowed
   spacing: true,
+  // @ts-expect-error - boolean should not be allowed
   padding: false
 };
 
-// @ts-expect-error - arbitrary strings should not be allowed
 const invalidStringProps: GroupVariants = {
+  // @ts-expect-error - arbitrary strings should not be allowed
   spacing: "invalid",
+  // @ts-expect-error - arbitrary strings should not be allowed
   padding: "wrong"
 };
 
@@ -87,13 +89,13 @@ const validBooleanPropsWithNull: BooleanVariants = {
 };
 
 // Invalid usage
-// @ts-expect-error - string not allowed for boolean variant
 const invalidBooleanString: BooleanVariants = {
+  // @ts-expect-error - string not allowed for boolean variant
   fullWidth: "yes"
 };
 
-// @ts-expect-error - boolean not allowed for object variant
 const invalidObjectBoolean: BooleanVariants = {
+  // @ts-expect-error - boolean not allowed for object variant
   visible: true
 };
 
